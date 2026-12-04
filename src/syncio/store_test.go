@@ -12,10 +12,10 @@ func TestStoreUpsertAndMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := store.Upsert(Connection{
-		Name:               "HQ → Brand",
-		SourceShopID:       "src-1",
-		DestinationShopIDs: []string{"dst-1", "dst-2"},
-		Enabled:            true,
+		Name:                 "HQ → Brand",
+		SourceShopID:         "src-1",
+		DestinationShopIDs:   []string{"dst-1", "dst-2"},
+		Enabled:              true,
 		InventorySyncEnabled: true,
 	})
 	if err != nil {

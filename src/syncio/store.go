@@ -2,6 +2,7 @@ package syncio
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -14,25 +15,40 @@ import (
 func newID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
 // Connection is a Syncio multi-shop sync link (source ↔ destinations).
 type Connection struct {
-	ID                     string          `json:"id"`
-	Name                   string          `json:"name"`
-	SourceShopID           string          `json:"source_shop_id"`
-	DestinationShopIDs     []string        `json:"destination_shop_ids"`
-	Enabled                bool            `json:"enabled"`
-	InventorySyncEnabled   bool            `json:"inventory_sync_enabled"`
-	ProductSyncEnabled     bool            `json:"product_sync_enabled"`
-	OrderForwardingEnabled bool            `json:"order_forwarding_enabled"`
-	InventoryDirection     string          `json:"inventory_direction"` // source_to_dest | dest_to_source | two_way
-	MatchByBarcode         bool            `json:"match_by_barcode"`
-	CreateMissingProducts  bool            `json:"create_missing_products"`
-	AttributeToggles       map[string]bool `json:"attribute_toggles"`
-	CreatedAt              time.Time       `json:"created_at"`
-	UpdatedAt              time.Time       `json:"updated_at"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	SourceShopID           string   `json:"source_shop_id"`
+	DestinationShopIDs     []string `json:"destination_shop_ids"`
+	Enabled                bool     `json:"enabled"`
+	InventorySyncEnabled   bool     `json:"inventory_sync_enabled"`
+	ProductSyncEnabled     bool     `json:"product_sync_enabled"`
+	OrderForwardingEnabled bool     `json:"order_forwarding_enabled"`
+	InventoryDirection     string   `json:"inventory_direction"` // source_to_dest | dest_to_source | two_way
+	// ConflictPolicy applies when InventoryDirection is two_way and quantities differ.
+	// source_wins | dest_wins | newest. Default newest (manifest column default).
+	ConflictPolicy        string          `json:"conflict_policy,omitempty"`
+	LocationLinks         []LocationLink  `json:"location_links,omitempty"`
+	MatchByBarcode        bool            `json:"match_by_barcode"`
+	CreateMissingProducts bool            `json:"create_missing_products"`
+	AttributeToggles      map[string]bool `json:"attribute_toggles"`
+	CreatedAt             time.Time       `json:"created_at"`
+	UpdatedAt             time.Time       `json:"updated_at"`
+}
+
+// LocationLink maps one source Shopify location onto one destination location.
+// Inventory sets use these ids and never omit location_id (no primary fallback).
+type LocationLink struct {
+	DestinationShopID string `json:"destination_shop_id"`
+	SourceLocationID  string `json:"source_location_id"`
+	DestLocationID    string `json:"dest_location_id"`
 }
 
 // ProductMapping links a source variant to a destination variant by SKU/barcode.
@@ -47,8 +63,25 @@ type ProductMapping struct {
 	DestProductID     string     `json:"dest_product_id,omitempty"`
 	DestVariantID     string     `json:"dest_variant_id,omitempty"`
 	LastSyncedAt      *time.Time `json:"last_synced_at,omitempty"`
+	LastSourceQty     *int32     `json:"last_source_qty,omitempty"`
+	LastDestQty       *int32     `json:"last_dest_qty,omitempty"`
+	SourceObservedAt  *time.Time `json:"source_observed_at,omitempty"`
+	DestObservedAt    *time.Time `json:"dest_observed_at,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
+// SyncCursor is one row of govel_syncio_sync_cursor. Status and LastError survive process restart.
+type SyncCursor struct {
+	ID            string     `json:"id"`
+	ConnectionID  string     `json:"connection_id"`
+	JobKind       string     `json:"job_kind"`
+	Cursor        string     `json:"cursor,omitempty"`
+	Status        string     `json:"status,omitempty"` // ok | error
+	LastError     string     `json:"last_error,omitempty"`
+	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
+	LastStartedAt *time.Time `json:"last_started_at,omitempty"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 // OrderMapping links a destination order to the forwarded source fulfillment order.
@@ -70,13 +103,18 @@ type storeFile struct {
 	Connections   []Connection     `json:"connections"`
 	Mappings      []ProductMapping `json:"mappings"`
 	OrderMappings []OrderMapping   `json:"order_mappings"`
+	Cursors       []SyncCursor     `json:"cursors,omitempty"`
 }
 
-// Store persists connections and mappings to a JSON file (host Postgres via manifest at install).
+// Store persists connections, mappings, cursors, and location links.
+// With a Postgres DSN (OpenPostgres) the manifest tables are the system of record.
+// The JSON file is only for local runs that set SYNCIO_ALLOW_JSON_STORE=1.
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	data storeFile
+	mu             sync.RWMutex
+	path           string
+	data           storeFile
+	db             *sql.DB
+	failOrderSaves int
 }
 
 func NewStore(path string) (*Store, error) {
@@ -101,6 +139,9 @@ func NewStore(path string) (*Store, error) {
 }
 
 func (s *Store) flushLocked() error {
+	if s.db != nil {
+		return s.savePostgres()
+	}
 	b, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
 		return err
@@ -156,6 +197,7 @@ func normalizeConnection(c Connection, isCreate bool) Connection {
 	default:
 		c.InventoryDirection = "two_way"
 	}
+	c.ConflictPolicy = normalizeConflictPolicy(c.ConflictPolicy)
 	if isCreate {
 		// JSON omitempty / zero values: enable sensible defaults on first insert.
 		if !c.MatchByBarcode && c.ID == "" {
@@ -183,6 +225,20 @@ func (s *Store) Upsert(in Connection) (Connection, error) {
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	isCreate := in.ID == ""
+	if !isCreate {
+		for _, c := range s.data.Connections {
+			if c.ID != in.ID {
+				continue
+			}
+			if in.ConflictPolicy == "" {
+				in.ConflictPolicy = c.ConflictPolicy
+			}
+			if in.LocationLinks == nil {
+				in.LocationLinks = c.LocationLinks
+			}
+			break
+		}
+	}
 	in = normalizeConnection(in, isCreate)
 	if in.Name == "" || in.SourceShopID == "" {
 		return Connection{}, fmt.Errorf("name and source_shop_id are required")
@@ -238,6 +294,14 @@ func (s *Store) Delete(id string) bool {
 			omaps = append(omaps, m)
 		}
 		s.data.OrderMappings = omaps
+		cursors := s.data.Cursors[:0]
+		for _, c := range s.data.Cursors {
+			if c.ConnectionID == id {
+				continue
+			}
+			cursors = append(cursors, c)
+		}
+		s.data.Cursors = cursors
 		_ = s.flushLocked()
 	}
 	return found
@@ -274,6 +338,21 @@ func (s *Store) UpsertMapping(in ProductMapping) (ProductMapping, error) {
 			in.ID = m.ID
 			in.CreatedAt = m.CreatedAt
 			in.UpdatedAt = now
+			if in.LastSyncedAt == nil {
+				in.LastSyncedAt = m.LastSyncedAt
+			}
+			if in.LastSourceQty == nil {
+				in.LastSourceQty = m.LastSourceQty
+			}
+			if in.LastDestQty == nil {
+				in.LastDestQty = m.LastDestQty
+			}
+			if in.SourceObservedAt == nil {
+				in.SourceObservedAt = m.SourceObservedAt
+			}
+			if in.DestObservedAt == nil {
+				in.DestObservedAt = m.DestObservedAt
+			}
 			s.data.Mappings[i] = in
 			return in, s.flushLocked()
 		}
@@ -321,6 +400,10 @@ func (s *Store) UpsertOrderMapping(in OrderMapping) (OrderMapping, error) {
 	if in.ConnectionID == "" || in.DestinationShopID == "" || in.DestOrderID == "" {
 		return OrderMapping{}, fmt.Errorf("connection_id, destination_shop_id, dest_order_id required")
 	}
+	if s.failOrderSaves > 0 {
+		s.failOrderSaves--
+		return OrderMapping{}, fmt.Errorf("forced order mapping save failure")
+	}
 	for i, m := range s.data.OrderMappings {
 		if m.ConnectionID == in.ConnectionID && m.DestinationShopID == in.DestinationShopID && m.DestOrderID == in.DestOrderID {
 			in.ID = m.ID
@@ -336,5 +419,60 @@ func (s *Store) UpsertOrderMapping(in OrderMapping) (OrderMapping, error) {
 	in.CreatedAt = now
 	in.UpdatedAt = now
 	s.data.OrderMappings = append(s.data.OrderMappings, in)
+	return in, s.flushLocked()
+}
+
+// FailNextOrderSave makes the next UpsertOrderMapping return an error without writing.
+// Used to prove order create does not duplicate when the mapping row fails to save.
+func (s *Store) FailNextOrderSave() {
+	s.mu.Lock()
+	s.failOrderSaves++
+	s.mu.Unlock()
+}
+
+func (s *Store) GetCursor(connectionID, jobKind string) (SyncCursor, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.data.Cursors {
+		if c.ConnectionID == connectionID && c.JobKind == jobKind {
+			return c, true
+		}
+	}
+	return SyncCursor{}, false
+}
+
+func (s *Store) ListCursors(connectionID string) []SyncCursor {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []SyncCursor
+	for _, c := range s.data.Cursors {
+		if connectionID != "" && c.ConnectionID != connectionID {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (s *Store) UpsertCursor(in SyncCursor) (SyncCursor, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	if in.ConnectionID == "" || in.JobKind == "" {
+		return SyncCursor{}, fmt.Errorf("connection_id and job_kind required")
+	}
+	for i, c := range s.data.Cursors {
+		if c.ConnectionID == in.ConnectionID && c.JobKind == in.JobKind {
+			in.ID = c.ID
+			in.UpdatedAt = now
+			s.data.Cursors[i] = in
+			return in, s.flushLocked()
+		}
+	}
+	if in.ID == "" {
+		in.ID = newID()
+	}
+	in.UpdatedAt = now
+	s.data.Cursors = append(s.data.Cursors, in)
 	return in, s.flushLocked()
 }

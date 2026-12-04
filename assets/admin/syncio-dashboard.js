@@ -215,6 +215,15 @@ export function mount(root, { apiBase } = {}) {
     );
   }
 
+  function cursorLine(c) {
+    const bad = (c.cursors || []).filter((row) => row && row.last_error);
+    if (!bad.length) return null;
+    return el("p", {
+      className: "sx-meta",
+      text: bad.map((row) => `${row.job_kind}: ${row.last_error}`).join(" · "),
+    });
+  }
+
   function renderConnection(c) {
     const busy = (kind) => state.busyId === c.id + ":" + kind;
     return el("article", { className: "sx-conn" + (c.enabled ? "" : " sx-conn-disabled") }, [
@@ -236,7 +245,7 @@ export function mount(root, { apiBase } = {}) {
         flag(c.product_sync_enabled, "Products"),
         flag(c.order_forwarding_enabled, "Orders"),
         c.inventory_sync_enabled
-          ? el("span", { className: "sx-flag sx-flag-muted", text: c.inventory_direction || "two_way" })
+          ? el("span", { className: "sx-flag sx-flag-muted", text: (c.inventory_direction || "two_way") + " / " + (c.conflict_policy || "newest") })
           : null,
       ]),
       el("div", { className: "sx-stats" }, [
@@ -257,6 +266,7 @@ export function mount(root, { apiBase } = {}) {
           el("span", { text: formatTs(c.last_fulfillment_sync_at) }),
         ]),
       ]),
+      cursorLine(c),
       el("div", { className: "sx-actions" }, [
         actionBtn("Map SKU", () => runJob(c.id, "map", false), busy("map")),
         actionBtn("Inventory", () => runJob(c.id, "inventory", false), busy("inventory")),

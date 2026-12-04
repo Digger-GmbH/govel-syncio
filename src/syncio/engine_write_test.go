@@ -51,6 +51,9 @@ func TestSyncInventoryAppliesSet(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, InventorySyncEnabled: true, InventoryDirection: "source_to_dest",
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -25,7 +25,10 @@ func NewHTTPServer(store *syncio.Store, engine *syncio.Engine, shopify *syncio.S
 	h.Mux.HandleFunc("/api/connections", h.handleConnections)
 	h.Mux.HandleFunc("/api/connections/", h.handleConnectionByID)
 	h.Mux.HandleFunc("/api/mappings", h.handleMappings)
+	h.Mux.HandleFunc("/api/cursors", h.handleCursors)
 	h.Mux.HandleFunc("/api/jobs/map-products", h.handleMapProducts)
+	h.Mux.HandleFunc("/api/jobs/scheduled", h.handleScheduled)
+	h.Mux.HandleFunc("/api/webhooks/shopify", h.handleWebhook)
 	h.Mux.HandleFunc("/api/jobs/sync-inventory", h.handleSyncInventory)
 	h.Mux.HandleFunc("/api/jobs/sync-products", h.handleSyncProducts)
 	h.Mux.HandleFunc("/api/jobs/forward-orders", h.handleForwardOrders)
@@ -41,9 +44,6 @@ func NewHTTPServer(store *syncio.Store, engine *syncio.Engine, shopify *syncio.S
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-	w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -67,6 +67,8 @@ func connJSON(c syncio.Connection) map[string]any {
 		"product_sync_enabled":     c.ProductSyncEnabled,
 		"order_forwarding_enabled": c.OrderForwardingEnabled,
 		"inventory_direction":      c.InventoryDirection,
+		"conflict_policy":          c.ConflictPolicy,
+		"location_links":           c.LocationLinks,
 		"match_by_barcode":         c.MatchByBarcode,
 		"create_missing_products":  c.CreateMissingProducts,
 		"attribute_toggles":        toggles,
@@ -133,6 +135,7 @@ func (h *HTTPServer) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		row["order_mapping_count"] = len(omaps)
 		row["last_product_sync_at"] = lastProductSync
 		row["last_fulfillment_sync_at"] = lastFulfillmentSync
+		row["cursors"] = h.Store.ListCursors(c.ID)
 		rows = append(rows, row)
 	}
 
@@ -305,9 +308,69 @@ func (h *HTTPServer) handleMappings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 		return
 	}
+	if r.Method == http.MethodPost {
+		var body syncio.ProductMapping
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if body.MatchKind == "" {
+			body.MatchKind = "manual"
+		}
+		saved, err := h.Store.UpsertMapping(body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, saved)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
 	q := r.URL.Query()
 	list := h.Store.ListMappings(q.Get("connection_id"), q.Get("destination_shop_id"))
 	writeJSON(w, http.StatusOK, map[string]any{"mappings": list})
+}
+
+func (h *HTTPServer) handleCursors(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	list := h.Store.ListCursors(r.URL.Query().Get("connection_id"))
+	writeJSON(w, http.StatusOK, map[string]any{"cursors": list})
+}
+
+func (h *HTTPServer) handleScheduled(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	report := h.Engine.RunScheduled(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"ran": len(report), "connections": report})
+}
+
+func (h *HTTPServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Topic       string `json:"topic"`
+		GovelShopID string `json:"govel_shop_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	n, err := h.Engine.HandleShopifyWebhook(r.Context(), body.Topic, body.GovelShopID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ran": n})
 }
 
 func (h *HTTPServer) handleMapProducts(w http.ResponseWriter, r *http.Request) {

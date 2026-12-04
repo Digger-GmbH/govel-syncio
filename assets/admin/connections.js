@@ -9,6 +9,9 @@ const emptyForm = () => ({
   product_sync_enabled: false,
   order_forwarding_enabled: false,
   inventory_direction: "two_way",
+  conflict_policy: "newest",
+  source_location_id: "",
+  dest_location_id: "",
   match_by_barcode: true,
   create_missing_products: false,
   attribute_toggles: {},
@@ -71,6 +74,15 @@ export function mount(root, { apiBase } = {}) {
         ...state.form,
         destination_shop_ids: state.form.destination_shop_ids.filter(Boolean),
       };
+      const srcLoc = (state.form.source_location_id || "").trim();
+      const dstLoc = (state.form.dest_location_id || "").trim();
+      if (srcLoc && dstLoc) {
+        body.location_links = body.destination_shop_ids.map((id) => ({
+          destination_shop_id: id,
+          source_location_id: srcLoc,
+          dest_location_id: dstLoc,
+        }));
+      }
       if (state.selectedId) body.id = state.selectedId;
       await api.upsertConnection(body);
       state.form = emptyForm();
@@ -95,6 +107,9 @@ export function mount(root, { apiBase } = {}) {
       product_sync_enabled: !!c.product_sync_enabled,
       order_forwarding_enabled: !!c.order_forwarding_enabled,
       inventory_direction: c.inventory_direction || "two_way",
+      conflict_policy: c.conflict_policy || "newest",
+      source_location_id: (c.location_links && c.location_links[0] && c.location_links[0].source_location_id) || "",
+      dest_location_id: (c.location_links && c.location_links[0] && c.location_links[0].dest_location_id) || "",
       match_by_barcode: !!c.match_by_barcode,
       create_missing_products: !!c.create_missing_products,
       attribute_toggles: { ...(c.attribute_toggles || {}) },
@@ -228,6 +243,31 @@ export function mount(root, { apiBase } = {}) {
             }, ["two_way", "source_to_dest", "dest_to_source"].map((d) =>
               el("option", { value: d, text: d, selected: d === state.form.inventory_direction ? "selected" : undefined })
             )),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Conflict policy (two_way). Default newest." }),
+            el("select", {
+              value: state.form.conflict_policy || "newest",
+              onChange: (e) => { state.form.conflict_policy = e.target.value; },
+            }, ["newest", "source_wins", "dest_wins"].map((d) =>
+              el("option", { value: d, text: d, selected: d === (state.form.conflict_policy || "newest") ? "selected" : undefined })
+            )),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Source location id" }),
+            el("input", {
+              value: state.form.source_location_id || "",
+              placeholder: "Shopify location id on the source shop",
+              onInput: (e) => { state.form.source_location_id = e.target.value; },
+            }),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Destination location id" }),
+            el("input", {
+              value: state.form.dest_location_id || "",
+              placeholder: "Shopify location id on each destination",
+              onInput: (e) => { state.form.dest_location_id = e.target.value; },
+            }),
           ]),
           el("div", { className: "form-row" }, [
             el("label", { text: "Product attribute toggles" }),
