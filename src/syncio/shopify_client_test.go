@@ -21,7 +21,10 @@ func TestSetInventoryQuantityPostsBody(t *testing.T) {
 	defer srv.Close()
 
 	c := NewShopifyClient(srv.URL)
-	if err := c.SetInventoryQuantity(context.Background(), "shop-1", "99", 7, 0); err != nil {
+	if err := c.SetInventoryQuantity(context.Background(), "shop-1", "99", 7, 0); err == nil {
+		t.Fatal("expected location_id to be required")
+	}
+	if err := c.SetInventoryQuantity(context.Background(), "shop-1", "99", 7, 15); err != nil {
 		t.Fatal(err)
 	}
 	if gotMethod != http.MethodPost || gotPath != "/api/inventory/set" {
@@ -32,6 +35,9 @@ func TestSetInventoryQuantityPostsBody(t *testing.T) {
 	}
 	if int(gotBody["quantity"].(float64)) != 7 {
 		t.Fatalf("qty=%v", gotBody["quantity"])
+	}
+	if int(gotBody["location_id"].(float64)) != 15 {
+		t.Fatalf("location_id=%v", gotBody["location_id"])
 	}
 }
 

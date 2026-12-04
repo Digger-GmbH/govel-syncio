@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.2.2",
+    "version": "0.3.0",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -46,6 +46,32 @@
       "required": false,
       "defaultValue": "http://127.0.0.1:8081",
       "sensitive": false
+    },
+    {
+      "key": "DATABASE_URL",
+      "description": "Postgres DSN for the manifest tables (connections, mappings, cursors, location map, last_error). Also accepted: PLUGIN_DATABASE_URL, GOVEL_DATABASE_URL, POSTGRES_URL, or DB_HOST+DB_USER+DB_NAME. Required so a pod restart keeps mappings. SYNCIO_ALLOW_JSON_STORE=1 is local-only.",
+      "required": false,
+      "sensitive": true
+    },
+    {
+      "key": "SYNCIO_SCHEDULE_INTERVAL",
+      "description": "In-process sync interval (Go duration) for inventory, products, orders, and tracking. Default 15m. Set 0 to disable the ticker. POST /api/jobs/scheduled remains the host-run entry and requires X-Govel-Groups admin or administration.",
+      "required": false,
+      "defaultValue": "15m",
+      "sensitive": false
+    },
+    {
+      "key": "SYNCIO_WEBHOOK_SECRET",
+      "description": "Shared secret for POST /api/webhooks/shopify (header X-Syncio-Webhook-Secret) for inventory and order topics. When unset, that route requires X-Govel-Groups admin or administration.",
+      "required": false,
+      "sensitive": true
+    },
+    {
+      "key": "SYNCIO_ALLOW_JSON_STORE",
+      "description": "Set to 1 only for local dev without Postgres. Production must use DATABASE_URL. A JSON file is lost on pod restart without a volume.",
+      "required": false,
+      "defaultValue": "",
+      "sensitive": false
     }
   ],
   "db": {
@@ -69,6 +95,13 @@
             { "name": "product_sync_enabled", "type": "bool", "nullable": false, "default": "false" },
             { "name": "order_forwarding_enabled", "type": "bool", "nullable": false, "default": "false" },
             { "name": "inventory_direction", "type": "text", "nullable": false, "default": "'two_way'" },
+            {
+              "name": "conflict_policy",
+              "type": "text",
+              "nullable": false,
+              "default": "'newest'",
+              "description": "Default newest. For two_way, when quantities differ: source_wins writes the source qty onto the destination, dest_wins writes the destination qty onto the source, newest writes the side with the later observed change and does not overwrite when timestamps are equal. source_to_dest and dest_to_source follow direction. Negative available qty is clamped to 0 after the policy chooses the winner."
+            },
             { "name": "match_by_barcode", "type": "bool", "nullable": false, "default": "true" },
             { "name": "create_missing_products", "type": "bool", "nullable": false, "default": "false" },
             { "name": "created_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" },
@@ -164,6 +197,10 @@
             { "name": "dest_product_id", "type": "text", "nullable": true },
             { "name": "dest_variant_id", "type": "text", "nullable": true },
             { "name": "last_synced_at", "type": "timestamp with time zone", "nullable": true },
+            { "name": "last_source_qty", "type": "integer", "nullable": true },
+            { "name": "last_dest_qty", "type": "integer", "nullable": true },
+            { "name": "source_observed_at", "type": "timestamp with time zone", "nullable": true },
+            { "name": "dest_observed_at", "type": "timestamp with time zone", "nullable": true },
             { "name": "created_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" },
             { "name": "updated_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" }
           ],
@@ -194,8 +231,10 @@
             },
             { "name": "job_kind", "type": "text", "nullable": false },
             { "name": "cursor", "type": "text", "nullable": true },
+            { "name": "status", "type": "text", "nullable": true, "description": "ok or error. Survives process restart with last_error." },
             { "name": "last_success_at", "type": "timestamp with time zone", "nullable": true },
             { "name": "last_error", "type": "text", "nullable": true },
+            { "name": "last_started_at", "type": "timestamp with time zone", "nullable": true },
             { "name": "updated_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" }
           ],
           "primaryKey": { "columns": ["id"], "name": "govel_syncio_sync_cursor__id__pk" },
@@ -239,6 +278,35 @@
               "name": "govel_syncio_order_mapping__uniq",
               "columns": ["connection_id", "destination_shop_id", "dest_order_id"],
               "unique": true,
+              "method": "btree"
+            }
+          ]
+        },
+        {
+          "name": "govel_syncio_location_map",
+          "columns": [
+            { "name": "id", "type": "uuid", "nullable": false, "default": "gen_random_uuid()" },
+            {
+              "name": "connection_id",
+              "type": "uuid",
+              "nullable": false,
+              "references": {
+                "table": "govel_syncio_connection",
+                "column": "id",
+                "onDelete": "cascade",
+                "onUpdate": "cascade"
+              }
+            },
+            { "name": "destination_shop_id", "type": "uuid", "nullable": false },
+            { "name": "source_location_id", "type": "text", "nullable": false },
+            { "name": "dest_location_id", "type": "text", "nullable": false }
+          ],
+          "primaryKey": { "columns": ["id"], "name": "govel_syncio_location_map__id__pk" },
+          "indexes": [
+            {
+              "name": "govel_syncio_location_map__dest__idx",
+              "columns": ["connection_id", "destination_shop_id"],
+              "unique": false,
               "method": "btree"
             }
           ]

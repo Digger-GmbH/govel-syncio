@@ -55,15 +55,15 @@ func (s *GRPCServer) GetConnection(ctx context.Context, req *proto.GetConnection
 
 func (s *GRPCServer) UpsertConnection(ctx context.Context, req *proto.UpsertConnectionRequest) (*proto.Connection, error) {
 	in := syncio.Connection{
-		ID:                    req.GetId(),
-		Name:                  req.GetName(),
-		SourceShopID:          req.GetSourceShopId(),
-		DestinationShopIDs:    req.GetDestinationShopIds(),
-		InventoryDirection:    req.GetInventoryDirection(),
-		AttributeToggles:      req.GetAttributeToggles(),
-		Enabled:               true,
-		InventorySyncEnabled:  true,
-		MatchByBarcode:        true,
+		ID:                   req.GetId(),
+		Name:                 req.GetName(),
+		SourceShopID:         req.GetSourceShopId(),
+		DestinationShopIDs:   req.GetDestinationShopIds(),
+		InventoryDirection:   req.GetInventoryDirection(),
+		AttributeToggles:     req.GetAttributeToggles(),
+		Enabled:              true,
+		InventorySyncEnabled: true,
+		MatchByBarcode:       true,
 	}
 	if req.Enabled != nil {
 		in.Enabled = req.GetEnabled()

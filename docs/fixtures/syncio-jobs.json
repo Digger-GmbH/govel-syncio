@@ -1,8 +1,19 @@
 {
   "plugin_id": "govelSyncio",
   "grpc_service": "plugins.govel_syncio.v1.SyncioService",
-  "note": "Plugin-owned recipes for Govel Admin Jobs. Create after installing/activating govel-syncio. Core does not seed Syncio jobs. Syncio consumes govel-shopify shops by govel_shop_id. Catalog apply: POST /api/inventory/set, PATCH/POST /api/products. Order forward: POST /api/orders on source (orders.write); tracking back via POST /api/orders/{id}/fulfillments on dest (orders.fulfillment_write).",
+  "note": "Plugin-owned recipes for Govel Admin Jobs. Create after installing/activating govel-syncio. Core does not seed Syncio jobs. Mutating gRPC calls must send metadata X-Govel-Groups: admin (or administration). The process also ticks every SYNCIO_SCHEDULE_INTERVAL (default 15m) and exposes POST /api/jobs/scheduled for the host. State is the manifest Postgres tables when DATABASE_URL is set. Catalog apply: POST /api/inventory/set with location_id. Order forward: POST /api/orders on source; retries look up syncio_dest_order_id before creating again.",
   "jobs": [
+    {
+      "name": "Syncio scheduled pass",
+      "source_method": "POST /api/jobs/scheduled",
+      "request": {},
+      "step": {
+        "type": "http",
+        "config": {
+          "note": "Host cron: POST /plugins/govelSyncio/api/jobs/scheduled with header X-Govel-Groups: admin. Runs inventory, products, order forward, and tracking for every enabled connection. The process also ticks on SYNCIO_SCHEDULE_INTERVAL (default 15m). Inventory webhooks: POST /api/webhooks/shopify with X-Syncio-Webhook-Secret when SYNCIO_WEBHOOK_SECRET is set."
+        }
+      }
+    },
     {
       "name": "Syncio map products by SKU",
       "source_method": "MapProductsBySku",

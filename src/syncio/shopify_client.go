@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,19 +15,54 @@ import (
 	"time"
 )
 
+const maxListPages = 40
+
+// HTTPStatusError is a non-2xx response from govel-shopify.
+type HTTPStatusError struct {
+	Method string
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *HTTPStatusError) Error() string {
+	msg := strings.TrimSpace(e.Body)
+	if msg == "" {
+		msg = http.StatusText(e.Status)
+	}
+	return fmt.Sprintf("govel-shopify %s %s: %s", e.Method, e.Path, msg)
+}
+
+func isTransientShopify(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var hs *HTTPStatusError
+	if errors.As(err, &hs) {
+		return hs.Status == 429 || hs.Status == 502 || hs.Status == 503 || hs.Status == 504
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
 // Required Shopify use-cases (govel-shopify scopes catalog).
 const (
-	UseCaseInventoryWrite   = "catalog.inventory_write"   // write_inventory + read_inventory
-	UseCaseProductWrite     = "catalog.product_write"     // write_products + read_products
-	UseCaseOrdersWrite      = "orders.write"              // write_orders + read_orders
-	UseCaseFulfillmentWrite = "orders.fulfillment_write"  // merchant-managed FO write + read_orders
+	UseCaseInventoryWrite   = "catalog.inventory_write"  // write_inventory + read_inventory
+	UseCaseProductWrite     = "catalog.product_write"    // write_products + read_products
+	UseCaseOrdersWrite      = "orders.write"             // write_orders + read_orders
+	UseCaseFulfillmentWrite = "orders.fulfillment_write" // merchant-managed FO write + read_orders
 )
 
 // ShopifyClient talks to govel-shopify HTTP API (not Shopify Admin directly).
 // Write paths target govel-shopify#6 catalog APIs (docs/catalog-write.md).
 type ShopifyClient struct {
-	BaseURL    string
-	HTTPClient *http.Client
+	BaseURL      string
+	HTTPClient   *http.Client
+	MaxAttempts  int
+	RetryBackoff []time.Duration
 }
 
 func NewShopifyClient(base string) *ShopifyClient {
@@ -56,19 +93,102 @@ type ShopifyVariant struct {
 	Price             string `json:"Price"`
 	InventoryQuantity int32  `json:"InventoryQuantity"`
 	InventoryItemID   int64  `json:"InventoryItemID"`
+	Option1           string `json:"Option1"`
+	Option2           string `json:"Option2"`
+	Option3           string `json:"Option3"`
+	UpdatedAt         string `json:"UpdatedAt"`
+	UpdatedAtLower    string `json:"updated_at,omitempty"`
 }
 
 type ShopifyProduct struct {
-	GovelShopID string           `json:"GovelShopID"`
-	ShopDomain  string           `json:"ShopDomain"`
-	ID          int64            `json:"ID"`
-	Title       string           `json:"Title"`
-	Status      string           `json:"Status"`
-	Vendor      string           `json:"Vendor"`
-	ProductType string           `json:"ProductType"`
-	Tags        string           `json:"Tags"`
-	BodyHTML    string           `json:"BodyHTML"`
-	Variants    []ShopifyVariant `json:"Variants"`
+	GovelShopID     string             `json:"GovelShopID"`
+	ShopDomain      string             `json:"ShopDomain"`
+	ID              int64              `json:"ID"`
+	Title           string             `json:"Title"`
+	Status          string             `json:"Status"`
+	Vendor          string             `json:"Vendor"`
+	ProductType     string             `json:"ProductType"`
+	Tags            string             `json:"Tags"`
+	BodyHTML        string             `json:"BodyHTML"`
+	Variants        []ShopifyVariant   `json:"Variants"`
+	Images          []ShopifyImage     `json:"Images"`
+	ImagesLower     []ShopifyImage     `json:"images,omitempty"`
+	Metafields      []ShopifyMetafield `json:"Metafields"`
+	MetafieldsLower []ShopifyMetafield `json:"metafields,omitempty"`
+}
+
+type ShopifyImage struct {
+	Src      string `json:"Src"`
+	Alt      string `json:"Alt"`
+	SrcLower string `json:"src,omitempty"`
+	AltLower string `json:"alt,omitempty"`
+}
+
+func (im ShopifyImage) src() string {
+	if im.Src != "" {
+		return im.Src
+	}
+	return im.SrcLower
+}
+
+func (im ShopifyImage) alt() string {
+	if im.Alt != "" {
+		return im.Alt
+	}
+	return im.AltLower
+}
+
+type ShopifyMetafield struct {
+	Namespace      string `json:"Namespace"`
+	Key            string `json:"Key"`
+	Value          string `json:"Value"`
+	Type           string `json:"Type"`
+	NamespaceLower string `json:"namespace,omitempty"`
+	KeyLower       string `json:"key,omitempty"`
+	ValueLower     string `json:"value,omitempty"`
+	TypeLower      string `json:"type,omitempty"`
+}
+
+func (m ShopifyMetafield) namespace() string {
+	if m.Namespace != "" {
+		return m.Namespace
+	}
+	return m.NamespaceLower
+}
+
+func (m ShopifyMetafield) key() string {
+	if m.Key != "" {
+		return m.Key
+	}
+	return m.KeyLower
+}
+
+func (m ShopifyMetafield) value() string {
+	if m.Value != "" {
+		return m.Value
+	}
+	return m.ValueLower
+}
+
+func (m ShopifyMetafield) typ() string {
+	if m.Type != "" {
+		return m.Type
+	}
+	return m.TypeLower
+}
+
+func (p ShopifyProduct) allImages() []ShopifyImage {
+	if len(p.Images) > 0 {
+		return p.Images
+	}
+	return p.ImagesLower
+}
+
+func (p ShopifyProduct) allMetafields() []ShopifyMetafield {
+	if len(p.Metafields) > 0 {
+		return p.Metafields
+	}
+	return p.MetafieldsLower
 }
 
 type ShopCapability struct {
@@ -86,6 +206,8 @@ type CreateProductInput struct {
 	Tags        string
 	Status      string
 	Variants    []CreateVariantInput
+	Images      []map[string]any
+	Metafields  []map[string]any
 }
 
 type CreateVariantInput struct {
@@ -93,6 +215,9 @@ type CreateVariantInput struct {
 	SKU     string
 	Price   string
 	Barcode string
+	Option1 string
+	Option2 string
+	Option3 string
 }
 
 // Order/fulfillment views from govel-shopify encode with Go default (PascalCase) field names.
@@ -119,19 +244,21 @@ type ShopifyLineItem struct {
 }
 
 type ShopifyOrder struct {
-	GovelShopID       string            `json:"GovelShopID"`
-	ShopDomain        string            `json:"ShopDomain"`
-	ID                int64             `json:"ID"`
-	Name              string            `json:"Name"`
-	Email             string            `json:"Email"`
-	FinancialStatus   string            `json:"FinancialStatus"`
-	FulfillmentStatus string            `json:"FulfillmentStatus"`
-	Currency          string            `json:"Currency"`
-	Note              string            `json:"Note"`
-	Tags              string            `json:"Tags"`
-	LineItems         []ShopifyLineItem `json:"LineItems"`
-	ShippingAddress   *ShopifyAddress   `json:"ShippingAddress"`
-	BillingAddress    *ShopifyAddress   `json:"BillingAddress"`
+	GovelShopID         string            `json:"GovelShopID"`
+	ShopDomain          string            `json:"ShopDomain"`
+	ID                  int64             `json:"ID"`
+	Name                string            `json:"Name"`
+	Email               string            `json:"Email"`
+	FinancialStatus     string            `json:"FinancialStatus"`
+	FulfillmentStatus   string            `json:"FulfillmentStatus"`
+	Currency            string            `json:"Currency"`
+	Note                string            `json:"Note"`
+	Tags                string            `json:"Tags"`
+	LineItems           []ShopifyLineItem `json:"LineItems"`
+	ShippingAddress     *ShopifyAddress   `json:"ShippingAddress"`
+	BillingAddress      *ShopifyAddress   `json:"BillingAddress"`
+	NoteAttributes      []NoteAttribute   `json:"NoteAttributes"`
+	NoteAttributesLower []NoteAttribute   `json:"note_attributes,omitempty"`
 }
 
 type ShopifyFulfillment struct {
@@ -169,8 +296,31 @@ type CreateOrderLineItem struct {
 }
 
 type NoteAttribute struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	NameP  string `json:"Name,omitempty"`
+	ValueP string `json:"Value,omitempty"`
+}
+
+func (n NoteAttribute) name() string {
+	if n.Name != "" {
+		return n.Name
+	}
+	return n.NameP
+}
+
+func (n NoteAttribute) value() string {
+	if n.Value != "" {
+		return n.Value
+	}
+	return n.ValueP
+}
+
+func (o ShopifyOrder) noteAttributes() []NoteAttribute {
+	if len(o.NoteAttributes) > 0 {
+		return o.NoteAttributes
+	}
+	return o.NoteAttributesLower
 }
 
 type CreateFulfillmentInput struct {
@@ -180,7 +330,76 @@ type CreateFulfillmentInput struct {
 	TrackingURL     string
 }
 
+func (c *ShopifyClient) attempts() int {
+	if c.MaxAttempts > 0 {
+		return c.MaxAttempts
+	}
+	return 3
+}
+
+func (c *ShopifyClient) backoff(attempt int) time.Duration {
+	if len(c.RetryBackoff) == 0 {
+		return time.Duration(attempt) * 200 * time.Millisecond
+	}
+	idx := attempt - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(c.RetryBackoff) {
+		idx = len(c.RetryBackoff) - 1
+	}
+	return c.RetryBackoff[idx]
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 func (c *ShopifyClient) doJSON(ctx context.Context, method, path string, q url.Values, reqBody any, dest any) error {
+	var body []byte
+	if reqBody != nil {
+		var err error
+		body, err = json.Marshal(reqBody)
+		if err != nil {
+			return err
+		}
+	}
+	attempts := c.attempts()
+	var last error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			if err := sleepCtx(ctx, c.backoff(attempt-1)); err != nil {
+				return err
+			}
+		}
+		err := c.doJSONOnce(ctx, method, path, q, body, dest)
+		if err == nil {
+			return nil
+		}
+		last = err
+		// Order create is not retried: a lost response can already have created the order.
+		// Idempotency is the note-attribute lookup before the next create.
+		if method == http.MethodPost && path == "/api/orders" {
+			return err
+		}
+		if !isTransientShopify(err) || attempt == attempts {
+			return err
+		}
+	}
+	return last
+}
+
+func (c *ShopifyClient) doJSONOnce(ctx context.Context, method, path string, q url.Values, body []byte, dest any) error {
 	if c.BaseURL == "" {
 		return fmt.Errorf("SHOPIFY_HTTP_BASE is empty")
 	}
@@ -189,18 +408,14 @@ func (c *ShopifyClient) doJSON(ctx context.Context, method, path string, q url.V
 		u += "?" + q.Encode()
 	}
 	var rdr io.Reader
-	if reqBody != nil {
-		b, err := json.Marshal(reqBody)
-		if err != nil {
-			return err
-		}
-		rdr = bytes.NewReader(b)
+	if body != nil {
+		rdr = bytes.NewReader(body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
 	if err != nil {
 		return err
 	}
-	if reqBody != nil {
+	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	res, err := c.HTTPClient.Do(req)
@@ -210,12 +425,7 @@ func (c *ShopifyClient) doJSON(ctx context.Context, method, path string, q url.V
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(res.Body)
 	if res.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(raw))
-		if msg == "" {
-			msg = res.Status
-		}
-		// Surface missing-scope / capability errors from govel-shopify as-is.
-		return fmt.Errorf("govel-shopify %s %s: %s", method, path, msg)
+		return &HTTPStatusError{Method: method, Path: path, Status: res.StatusCode, Body: strings.TrimSpace(string(raw))}
 	}
 	if dest == nil || len(raw) == 0 {
 		return nil
@@ -234,6 +444,11 @@ func (c *ShopifyClient) ListShops(ctx context.Context) ([]ShopifyShop, error) {
 }
 
 func (c *ShopifyClient) ListProducts(ctx context.Context, govelShopID string, limit int) ([]ShopifyProduct, error) {
+	products, _, err := c.listProductsPage(ctx, govelShopID, limit, "")
+	return products, err
+}
+
+func (c *ShopifyClient) listProductsPage(ctx context.Context, govelShopID string, limit int, pageInfo string) ([]ShopifyProduct, string, error) {
 	if limit <= 0 {
 		limit = 250
 	}
@@ -241,13 +456,39 @@ func (c *ShopifyClient) ListProducts(ctx context.Context, govelShopID string, li
 	q.Set("govel_shop_id", govelShopID)
 	q.Set("limit", strconv.Itoa(limit))
 	q.Set("status", "any")
+	if pageInfo != "" {
+		q.Set("page_info", pageInfo)
+	}
 	var payload struct {
-		Products []ShopifyProduct `json:"products"`
+		Products     []ShopifyProduct `json:"products"`
+		NextPageInfo string           `json:"next_page_info"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/api/products", q, nil, &payload); err != nil {
-		return nil, err
+		return nil, pageInfo, err
 	}
-	return payload.Products, nil
+	return payload.Products, payload.NextPageInfo, nil
+}
+
+// ListAllProducts follows next_page_info until the catalog is exhausted.
+// A page cap returns an error instead of a silent partial success.
+func (c *ShopifyClient) ListAllProducts(ctx context.Context, govelShopID string) ([]ShopifyProduct, error) {
+	var all []ShopifyProduct
+	page := ""
+	for i := 0; i < maxListPages; i++ {
+		batch, next, err := c.listProductsPage(ctx, govelShopID, 250, page)
+		if err != nil {
+			if page != "" {
+				return all, fmt.Errorf("list products page %s: %w", page, err)
+			}
+			return all, err
+		}
+		all = append(all, batch...)
+		if next == "" || next == page {
+			return all, nil
+		}
+		page = next
+	}
+	return all, fmt.Errorf("product list stopped at page cap %d (resume page_info=%s)", maxListPages, page)
 }
 
 // GetShopCapabilities checks use-cases against the shop's granted_scopes.
@@ -292,15 +533,16 @@ func (c *ShopifyClient) RequireUseCase(ctx context.Context, govelShopID, useCase
 }
 
 // SetInventoryQuantity calls POST /api/inventory/set (catalog.inventory_write).
-// locationID 0 → govel-shopify picks the primary/active location.
+// locationID must be the mapped Shopify location. Zero is rejected so the primary location is never implied.
 func (c *ShopifyClient) SetInventoryQuantity(ctx context.Context, govelShopID, variantID string, qty int32, locationID int64) error {
+	if locationID <= 0 {
+		return fmt.Errorf("location_id is required (refusing to omit it and hit the primary location)")
+	}
 	body := map[string]any{
 		"govel_shop_id": govelShopID,
 		"variant_id":    variantID,
 		"quantity":      qty,
-	}
-	if locationID > 0 {
-		body["location_id"] = locationID
+		"location_id":   locationID,
 	}
 	return c.doJSON(ctx, http.MethodPost, "/api/inventory/set", nil, body, nil)
 }
@@ -334,15 +576,31 @@ func (c *ShopifyClient) CreateProduct(ctx context.Context, govelShopID string, i
 	}
 	variants := make([]map[string]any, 0, len(in.Variants))
 	for _, v := range in.Variants {
-		variants = append(variants, map[string]any{
+		row := map[string]any{
 			"title":   v.Title,
 			"sku":     v.SKU,
 			"price":   v.Price,
 			"barcode": v.Barcode,
-		})
+		}
+		if v.Option1 != "" {
+			row["option1"] = v.Option1
+		}
+		if v.Option2 != "" {
+			row["option2"] = v.Option2
+		}
+		if v.Option3 != "" {
+			row["option3"] = v.Option3
+		}
+		variants = append(variants, row)
 	}
 	if len(variants) > 0 {
 		body["variants"] = variants
+	}
+	if len(in.Images) > 0 {
+		body["images"] = in.Images
+	}
+	if len(in.Metafields) > 0 {
+		body["metafields"] = in.Metafields
 	}
 	var out ShopifyProduct
 	if err := c.doJSON(ctx, http.MethodPost, "/api/products", nil, body, &out); err != nil {
@@ -363,8 +621,13 @@ func addressJSON(a *ShopifyAddress) map[string]any {
 
 // ListOrders calls GET /api/orders.
 func (c *ShopifyClient) ListOrders(ctx context.Context, govelShopID, status, financialStatus string, limit int) ([]ShopifyOrder, error) {
+	orders, _, err := c.listOrdersPage(ctx, govelShopID, status, financialStatus, limit, "")
+	return orders, err
+}
+
+func (c *ShopifyClient) listOrdersPage(ctx context.Context, govelShopID, status, financialStatus string, limit int, pageInfo string) ([]ShopifyOrder, string, error) {
 	if limit <= 0 {
-		limit = 50
+		limit = 250
 	}
 	q := url.Values{}
 	q.Set("govel_shop_id", govelShopID)
@@ -375,26 +638,154 @@ func (c *ShopifyClient) ListOrders(ctx context.Context, govelShopID, status, fin
 	if financialStatus != "" {
 		q.Set("financial_status", financialStatus)
 	}
+	if pageInfo != "" {
+		q.Set("page_info", pageInfo)
+	}
 	var payload struct {
-		Orders []ShopifyOrder `json:"orders"`
+		Orders       []ShopifyOrder `json:"orders"`
+		NextPageInfo string         `json:"next_page_info"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/api/orders", q, nil, &payload); err != nil {
+		return nil, pageInfo, err
+	}
+	return payload.Orders, payload.NextPageInfo, nil
+}
+
+// ListAllOrders pages past the old 50-order cap. Hitting the page cap is an error.
+func (c *ShopifyClient) ListAllOrders(ctx context.Context, govelShopID, status, financialStatus string) ([]ShopifyOrder, error) {
+	var all []ShopifyOrder
+	page := ""
+	for i := 0; i < maxListPages; i++ {
+		batch, next, err := c.listOrdersPage(ctx, govelShopID, status, financialStatus, 250, page)
+		if err != nil {
+			if page != "" {
+				return all, fmt.Errorf("list orders page %s: %w", page, err)
+			}
+			return all, err
+		}
+		all = append(all, batch...)
+		if next == "" || next == page {
+			return all, nil
+		}
+		page = next
+	}
+	return all, fmt.Errorf("order list stopped at page cap %d (resume page_info=%s)", maxListPages, page)
+}
+
+// FindOrderByNoteAttribute pages source orders for syncio_dest_order_id so a retry
+// after a lost mapping row does not create a second order.
+func (c *ShopifyClient) FindOrderByNoteAttribute(ctx context.Context, govelShopID, name, value string) (*ShopifyOrder, error) {
+	page := ""
+	for i := 0; i < maxListPages; i++ {
+		orders, next, err := c.listOrdersPage(ctx, govelShopID, "any", "", 250, page)
+		if err != nil {
+			return nil, err
+		}
+		for i := range orders {
+			if orderHasNote(orders[i], name, value) {
+				return &orders[i], nil
+			}
+		}
+		if next == "" || next == page || len(orders) == 0 {
+			return nil, nil
+		}
+		page = next
+	}
+	return nil, nil
+}
+
+func orderHasNote(o ShopifyOrder, name, value string) bool {
+	for _, na := range o.noteAttributes() {
+		if na.name() == name && na.value() == value {
+			return true
+		}
+	}
+	return false
+}
+
+type inventoryLevel struct {
+	VariantID int64
+	Available int32
+	UpdatedAt time.Time
+	KnownAt   bool
+}
+
+// ListInventoryLevels reads per-location available qty. A 404 means the proxy has no levels route;
+// callers fall back to variant InventoryQuantity and still write the mapped location id.
+func (c *ShopifyClient) ListInventoryLevels(ctx context.Context, govelShopID, locationID string) (map[int64]inventoryLevel, error) {
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	q.Set("location_id", locationID)
+	var payload struct {
+		Levels []struct {
+			VariantID      int64  `json:"VariantID"`
+			VariantIDLower int64  `json:"variant_id"`
+			Available      int32  `json:"Available"`
+			AvailableLower int32  `json:"available"`
+			UpdatedAt      string `json:"UpdatedAt"`
+			UpdatedAtLower string `json:"updated_at"`
+		} `json:"levels"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/inventory/levels", q, nil, &payload); err != nil {
 		return nil, err
 	}
-	return payload.Orders, nil
+	out := make(map[int64]inventoryLevel, len(payload.Levels))
+	for _, lv := range payload.Levels {
+		id := lv.VariantID
+		if id == 0 {
+			id = lv.VariantIDLower
+		}
+		qty := lv.Available
+		if lv.VariantID == 0 && lv.VariantIDLower != 0 {
+			qty = lv.AvailableLower
+		}
+		row := inventoryLevel{VariantID: id, Available: qty}
+		raw := lv.UpdatedAt
+		if raw == "" {
+			raw = lv.UpdatedAtLower
+		}
+		if t, ok := parseShopifyTime(raw); ok {
+			row.UpdatedAt = t
+			row.KnownAt = true
+		}
+		if id != 0 {
+			out[id] = row
+		}
+	}
+	return out, nil
+}
+
+func parseShopifyTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05Z07:00", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (v ShopifyVariant) updatedAt() (time.Time, bool) {
+	if t, ok := parseShopifyTime(v.UpdatedAt); ok {
+		return t, true
+	}
+	return parseShopifyTime(v.UpdatedAtLower)
 }
 
 // CreateOrder calls POST /api/orders (orders.write) — typically on the source/fulfillment shop.
 func (c *ShopifyClient) CreateOrder(ctx context.Context, govelShopID string, in CreateOrderInput) (*ShopifyOrder, error) {
 	body := map[string]any{
-		"govel_shop_id":             govelShopID,
-		"email":                     in.Email,
-		"financial_status":          in.FinancialStatus,
-		"note":                      in.Note,
-		"tags":                      in.Tags,
-		"send_receipt":              in.SendReceipt,
-		"send_fulfillment_receipt":  in.SendFulfillmentReceipt,
-		"inventory_behaviour":       in.InventoryBehaviour,
+		"govel_shop_id":            govelShopID,
+		"email":                    in.Email,
+		"financial_status":         in.FinancialStatus,
+		"note":                     in.Note,
+		"tags":                     in.Tags,
+		"send_receipt":             in.SendReceipt,
+		"send_fulfillment_receipt": in.SendFulfillmentReceipt,
+		"inventory_behaviour":      in.InventoryBehaviour,
 	}
 	if in.FinancialStatus == "" {
 		body["financial_status"] = "paid"
@@ -446,11 +837,11 @@ func (c *ShopifyClient) ListFulfillments(ctx context.Context, govelShopID string
 // CreateFulfillment calls POST /api/orders/{id}/fulfillments (orders.fulfillment_write).
 func (c *ShopifyClient) CreateFulfillment(ctx context.Context, govelShopID string, orderID int64, in CreateFulfillmentInput) (*ShopifyFulfillment, error) {
 	body := map[string]any{
-		"govel_shop_id":     govelShopID,
-		"notify_customer":   in.NotifyCustomer,
-		"tracking_company":  in.TrackingCompany,
-		"tracking_number":   in.TrackingNumber,
-		"tracking_url":      in.TrackingURL,
+		"govel_shop_id":    govelShopID,
+		"notify_customer":  in.NotifyCustomer,
+		"tracking_company": in.TrackingCompany,
+		"tracking_number":  in.TrackingNumber,
+		"tracking_url":     in.TrackingURL,
 	}
 	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/fulfillments"
 	var out ShopifyFulfillment

@@ -79,6 +79,7 @@ Required env (Homolab):
 
 - `SHOPIFY_HTTP_BASE=http://govel-govelshopify:8080` (live Service DNS; **not** `govel-shopify`)
 - `HTTP_ADDR=:8080`, `GRPC_ADDR=:50051`
+- `DATABASE_URL` (or `PLUGIN_DATABASE_URL` / `GOVEL_DATABASE_URL`) pointing at the plugin Postgres schema. Without it, 0.3.0 exits on startup. `SYNCIO_ALLOW_JSON_STORE=1` is local-only.
 
 **Activate pitfall (known):** `admin_plugin_start` / `ensureDeployment` can wipe Deployment extras (`secretRef`, dual ports 8080+50051, amd64 `nodeSelector`). After Activate, re-attach env/ports/secretRef if Homolab still needs them — do **not** wipe those on purpose when activating.
 
@@ -92,7 +93,7 @@ Required env (Homolab):
 
 ### Cache-bust after activate
 
-`*-entry.js` loads ESM/CSS with `?v=` (`ASSET_VERSION`, currently `0.2.2-connections-cta`). After plugin **upgrade/activate**, hard-refresh the Syncio Space tab or purge `/public/plugins/govelSyncio/assets/admin/*` if CDN pins stale assets.
+`*-entry.js` loads ESM/CSS with `?v=` (`ASSET_VERSION`, currently `0.3.0`). After plugin **upgrade/activate**, hard-refresh the Syncio Space tab or purge `/public/plugins/govelSyncio/assets/admin/*` if CDN pins stale assets.
 
 ## Max: how to open it on govel.dev
 
@@ -112,7 +113,7 @@ Required env (Homolab):
 
 ## Homolab deploy steps still needed after merge
 
-1. Build/push `govel-syncio` image with **0.2.0** (or re-zip inbox including new assets).
+1. Build/push `govel-syncio` image with **0.3.0** (or re-zip inbox including new assets). Set `DATABASE_URL` before the new process starts.
 2. Admin → Plugins → upgrade/activate **`govelSyncio`** — then **restore** any wiped `SHOPIFY_HTTP_BASE` / ports / `nodeSelector` / secretRef if Activate replaced the Deployment.
 3. Apply `docs/fixtures/syncio-space-dashboard.sql` against Homolab Postgres.
 4. Confirm assets 200 + open Syncio Space on govel.dev.

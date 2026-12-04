@@ -13,7 +13,8 @@ Design: Project store `docs/govel-syncio.md` (GV-75).
 - Multi-store connections (one source → N destinations)
 - Attribute toggles for product sync (title, description, images, price, tags, variants, status, metafields, …)
 - SKU / barcode product mapping job
-- Inventory sync via govel-shopify `POST /api/inventory/set` (`catalog.inventory_write`)
+- Inventory sync via govel-shopify `POST /api/inventory/set` (`catalog.inventory_write`), including mapped `location_id`
+- Directions: `source_to_dest`, `dest_to_source`, and `two_way` (conflict policy `newest` by default, or `source_wins` / `dest_wins`)
 - Product update via `PATCH /api/products/{id}`; create-missing via `POST /api/products` (`catalog.product_write`)
 - Order forwarding: paid dest orders → source `CreateOrder` (`orders.write`); tracking back via dest fulfillments (`orders.fulfillment_write`)
 - Preflight: shops must satisfy write use-cases when `granted_scopes` is set
@@ -38,6 +39,10 @@ Deferred: payouts, WooCommerce.
 | `CONNECTIONS_STORE_PATH` | Default `data/connections.json` |
 | `SYNCIO_CONNECTIONS_JSON` | Optional bootstrap JSON |
 | `SHOPIFY_HTTP_BASE` | govel-shopify HTTP base (default `http://127.0.0.1:8081`) |
+| `DATABASE_URL` | Postgres DSN for manifest tables. Required in production. Also `PLUGIN_DATABASE_URL`, `GOVEL_DATABASE_URL`, `POSTGRES_URL`, or `DB_HOST`+`DB_USER`+`DB_NAME` |
+| `SYNCIO_ALLOW_JSON_STORE` | `1` only for local dev without Postgres |
+| `SYNCIO_SCHEDULE_INTERVAL` | In-process sync interval (default `15m`, `0` disables the ticker) |
+| `SYNCIO_WEBHOOK_SECRET` | Secret for `POST /api/webhooks/shopify` (`X-Syncio-Webhook-Secret`) |
 
 ## Run locally
 
@@ -57,15 +62,15 @@ Plugin-owned recipes: `docs/fixtures/syncio-jobs.json`. Create via Govel Admin �
 | RPC | Purpose |
 |-----|---------|
 | `MapProductsBySku` | Link variants across shops by SKU/barcode |
-| `SyncInventory` | Plan/apply stock deltas (oversell clamp to ≥ 0) |
+| `SyncInventory` | Apply stock at the mapped location. `two_way` uses `conflict_policy` (default `newest`) |
 | `SyncProducts` | Push toggled attributes source → destinations |
 | `ForwardOrders` | Dest paid/open orders → create fulfillment order on source |
 | `SyncFulfillments` | Source tracking → dest fulfillment / tracking update |
 
 ## Manifest / install
 
-- Plugin id: `govelSyncio` (version **0.2.0**)
-- Tables: `govel_syncio_connection`, `_destination`, `_attribute_toggle`, `_product_mapping`, `_order_mapping`, `_sync_cursor`
+- Plugin id: `govelSyncio` (version **0.3.0**)
+- Tables: `govel_syncio_connection` (`conflict_policy` default `newest`), `_destination`, `_attribute_toggle`, `_product_mapping`, `_order_mapping`, `_sync_cursor` (`last_error`, `status`), `_location_map`
 - gRPC: `plugins.govel_syncio.v1.SyncioService` / descriptor `proto/syncio.desc`
 - Admin widgets: Syncio Connections + Syncio Dashboard (Space)
 - Frontend: `/plugins/govelSyncio` proxy catch-all; `/connections` (auto-prefixed)
@@ -101,6 +106,6 @@ Depends on govel-shopify catalog write APIs ([PR #6](https://github.com/Digger-G
 docker build -t govel-syncio .
 docker run --rm -p 50051:50051 -p 8080:8080 \
   -e SHOPIFY_HTTP_BASE=http://govel-shopify:8080 \
-  -v "$PWD/data:/app/data" \
+  -e DATABASE_URL=postgres://govel:govel@postgres:5432/govel?sslmode=disable \
   govel-syncio
 ```

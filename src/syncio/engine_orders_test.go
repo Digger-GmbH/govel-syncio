@@ -28,7 +28,7 @@ func TestForwardOrdersCreatesSourceOrder(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"orders": []ShopifyOrder{{
 					ID: 1001, Name: "#1001", Email: "a@b.c", FinancialStatus: "paid",
-					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 2, SKU: "SKU1", Title: "Tee"}},
+					LineItems:       []ShopifyLineItem{{VariantID: 22, Quantity: 2, SKU: "SKU1", Title: "Tee"}},
 					ShippingAddress: &ShopifyAddress{Name: "Ada", City: "Berlin", Country: "DE"},
 				}},
 			})

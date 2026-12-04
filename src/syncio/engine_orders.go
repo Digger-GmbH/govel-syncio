@@ -67,7 +67,19 @@ func isPaidFinancial(status string) bool {
 }
 
 // ForwardOrders creates equivalent paid destination orders on the source shop for fulfillment.
-func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun bool) (*OrderForwardResult, error) {
+func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun bool) (res *OrderForwardResult, err error) {
+	defer func() {
+		blocked := int32(0)
+		if res != nil {
+			blocked = res.Blocked
+		}
+		e.recordJob(connectionID, "forward_orders", dryRun, err, blocked, "")
+	}()
+	res, err = e.forwardOrders(ctx, connectionID, dryRun)
+	return res, err
+}
+
+func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun bool) (*OrderForwardResult, error) {
 	conn, ok := e.Store.Get(connectionID)
 	if !ok {
 		return nil, fmt.Errorf("connection not found")
@@ -86,12 +98,11 @@ func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun 
 	}
 
 	for _, destID := range conn.DestinationShopIDs {
-		orders, err := e.Shopify.ListOrders(ctx, destID, "open", "paid", 50)
+		orders, err := e.Shopify.ListAllOrders(ctx, destID, "open", "paid")
 		if err != nil {
 			return nil, fmt.Errorf("list dest orders %s: %w", destID, err)
 		}
-		// Also pick up partially_paid open orders.
-		partial, err := e.Shopify.ListOrders(ctx, destID, "open", "partially_paid", 50)
+		partial, err := e.Shopify.ListAllOrders(ctx, destID, "open", "partially_paid")
 		if err != nil {
 			return nil, fmt.Errorf("list dest partial orders %s: %w", destID, err)
 		}
@@ -126,6 +137,37 @@ func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun 
 				res.Skipped++
 				res.Actions = append(res.Actions, action)
 				continue
+			}
+			if !dryRun {
+				found, findErr := e.Shopify.FindOrderByNoteAttribute(ctx, conn.SourceShopID, "syncio_dest_order_id", destOrderID)
+				if findErr != nil {
+					action.Action = "blocked"
+					action.Reason = "lookup existing source order: " + findErr.Error()
+					res.Blocked++
+					res.Actions = append(res.Actions, action)
+					continue
+				}
+				if found != nil && found.ID != 0 {
+					srcID := strconv.FormatInt(found.ID, 10)
+					action.SourceOrderID = srcID
+					action.SourceOrderName = found.Name
+					if _, err := e.Store.UpsertOrderMapping(OrderMapping{
+						ConnectionID: conn.ID, DestinationShopID: destID,
+						DestOrderID: destOrderID, DestOrderName: o.Name,
+						SourceOrderID: srcID, SourceOrderName: found.Name,
+					}); err != nil {
+						action.Action = "blocked"
+						action.Reason = "found source order " + srcID + " but mapping save failed: " + err.Error()
+						res.Blocked++
+						res.Actions = append(res.Actions, action)
+						continue
+					}
+					action.Action = "skip"
+					action.Reason = "already forwarded (linked existing source order)"
+					res.Skipped++
+					res.Actions = append(res.Actions, action)
+					continue
+				}
 			}
 			if len(o.LineItems) == 0 {
 				action.Action = "blocked"
@@ -223,7 +265,19 @@ func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun 
 }
 
 // SyncFulfillments copies source tracking/fulfillment status onto mapped destination orders.
-func (e *Engine) SyncFulfillments(ctx context.Context, connectionID string, dryRun bool) (*FulfillmentSyncResult, error) {
+func (e *Engine) SyncFulfillments(ctx context.Context, connectionID string, dryRun bool) (res *FulfillmentSyncResult, err error) {
+	defer func() {
+		blocked := int32(0)
+		if res != nil {
+			blocked = res.Blocked
+		}
+		e.recordJob(connectionID, "fulfillments", dryRun, err, blocked, "")
+	}()
+	res, err = e.syncFulfillments(ctx, connectionID, dryRun)
+	return res, err
+}
+
+func (e *Engine) syncFulfillments(ctx context.Context, connectionID string, dryRun bool) (*FulfillmentSyncResult, error) {
 	conn, ok := e.Store.Get(connectionID)
 	if !ok {
 		return nil, fmt.Errorf("connection not found")
