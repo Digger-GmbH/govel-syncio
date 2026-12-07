@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func (e *Engine) recordJob(connectionID, kind string, dryRun bool, runErr error, blocked int32, cursor string) {
+func (e *Engine) recordJob(connectionID, kind string, dryRun bool, runErr error, blocked int32, cursor, blockedDetail string) {
 	if dryRun || e == nil || e.Store == nil || connectionID == "" {
 		return
 	}
@@ -32,6 +32,9 @@ func (e *Engine) recordJob(connectionID, kind string, dryRun bool, runErr error,
 	case blocked > 0:
 		cur.Status = "error"
 		cur.LastError = fmt.Sprintf("%d item(s) blocked", blocked)
+		if strings.TrimSpace(blockedDetail) != "" {
+			cur.LastError = strings.TrimSpace(blockedDetail)
+		}
 		cur.Cursor = "complete_with_blocks"
 	default:
 		cur.Status = "ok"

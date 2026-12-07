@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -104,6 +104,18 @@
             },
             { "name": "match_by_barcode", "type": "bool", "nullable": false, "default": "true" },
             { "name": "create_missing_products", "type": "bool", "nullable": false, "default": "false" },
+            {
+              "name": "warehouse_shop_id",
+              "type": "text",
+              "nullable": true,
+              "description": "govel shop id of the warehouse (ffhead / Lager) whose available qty gates order forward. Empty uses source_shop_id, the fulfillment shop orders are created on. There is no hardcoded ffhead shop id."
+            },
+            {
+              "name": "warehouse_location_id",
+              "type": "text",
+              "nullable": true,
+              "description": "Shopify location id on the warehouse shop. Empty uses the location map source_location_id (the warehouse side of the mapped pair). A line is forwarded only when available qty at this location is greater than 0. Unknown or zero is not in stock."
+            },
             { "name": "created_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" },
             { "name": "updated_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" }
           ],

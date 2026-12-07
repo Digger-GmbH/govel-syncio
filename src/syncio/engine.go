@@ -121,7 +121,7 @@ type MapResult struct {
 
 func (e *Engine) MapProductsBySku(ctx context.Context, connectionID, destShopID string, dryRun bool) (res *MapResult, err error) {
 	defer func() {
-		e.recordJob(connectionID, "map_products", dryRun, err, 0, "")
+		e.recordJob(connectionID, "map_products", dryRun, err, 0, "", "")
 	}()
 	res, err = e.mapProductsBySku(ctx, connectionID, destShopID, dryRun)
 	return res, err
@@ -232,7 +232,7 @@ func (e *Engine) SyncInventory(ctx context.Context, connectionID string, dryRun 
 			cursor = res.Cursor
 			blocked = res.Blocked
 		}
-		e.recordJob(connectionID, "inventory", dryRun, err, blocked, cursor)
+		e.recordJob(connectionID, "inventory", dryRun, err, blocked, cursor, "")
 	}()
 	res, err = e.syncInventory(ctx, connectionID, dryRun)
 	return res, err
@@ -296,7 +296,7 @@ func (e *Engine) SyncProducts(ctx context.Context, connectionID string, dryRun b
 		if res != nil {
 			blocked = res.Blocked
 		}
-		e.recordJob(connectionID, "products", dryRun, err, blocked, "")
+		e.recordJob(connectionID, "products", dryRun, err, blocked, "", "")
 	}()
 	res, err = e.syncProducts(ctx, connectionID, dryRun)
 	return res, err

@@ -16,7 +16,7 @@ Design: Project store `docs/govel-syncio.md` (GV-75).
 - Inventory sync via govel-shopify `POST /api/inventory/set` (`catalog.inventory_write`), including mapped `location_id`
 - Directions: `source_to_dest`, `dest_to_source`, and `two_way` (conflict policy `newest` by default, or `source_wins` / `dest_wins`)
 - Product update via `PATCH /api/products/{id}`; create-missing via `POST /api/products` (`catalog.product_write`)
-- Order forwarding: paid dest orders → source `CreateOrder` (`orders.write`); tracking back via dest fulfillments (`orders.fulfillment_write`)
+- Order forwarding: paid dest orders → source `CreateOrder` (`orders.write`) only for lines with warehouse (ffhead / Lager) available qty > 0; other lines are omitted (skip-line). Unknown or zero stock is not forwarded. Tracking comes back via dest fulfillments (`orders.fulfillment_write`)
 - Preflight: shops must satisfy write use-cases when `granted_scopes` is set
 - Admin SPA for connections + toggles + dry-run/run jobs
 - **Syncio Space dashboard** (`SyncioDashboard` / `mountSyncioDashboard`) — connections overview, mapping counts, run-sync (operator fixture wires Space)
@@ -64,12 +64,12 @@ Plugin-owned recipes: `docs/fixtures/syncio-jobs.json`. Create via Govel Admin �
 | `MapProductsBySku` | Link variants across shops by SKU/barcode |
 | `SyncInventory` | Apply stock at the mapped location. `two_way` uses `conflict_policy` (default `newest`) |
 | `SyncProducts` | Push toggled attributes source → destinations |
-| `ForwardOrders` | Dest paid/open orders → create fulfillment order on source |
+| `ForwardOrders` | Dest paid/open orders → create fulfillment order on source, after the warehouse stock gate |
 | `SyncFulfillments` | Source tracking → dest fulfillment / tracking update |
 
 ## Manifest / install
 
-- Plugin id: `govelSyncio` (version **0.3.0**)
+- Plugin id: `govelSyncio` (version **0.3.1**)
 - Tables: `govel_syncio_connection` (`conflict_policy` default `newest`), `_destination`, `_attribute_toggle`, `_product_mapping`, `_order_mapping`, `_sync_cursor` (`last_error`, `status`), `_location_map`
 - gRPC: `plugins.govel_syncio.v1.SyncioService` / descriptor `proto/syncio.desc`
 - Admin widgets: Syncio Connections + Syncio Dashboard (Space)

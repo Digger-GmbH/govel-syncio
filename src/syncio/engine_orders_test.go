@@ -35,6 +35,10 @@ func TestForwardOrdersCreatesSourceOrder(t *testing.T) {
 		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
 			_ = json.NewDecoder(r.Body).Decode(&createdBody)
 			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#S5001", Email: "a@b.c"})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 5}},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -48,6 +52,9 @@ func TestForwardOrdersCreatesSourceOrder(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +143,12 @@ func TestForwardOrdersDryRunSkipsWrite(t *testing.T) {
 		if r.Method == http.MethodPost {
 			posts++
 		}
+		if r.URL.Path == "/api/inventory/levels" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 3}},
+			})
+			return
+		}
 		if r.URL.Path == "/api/orders" && r.Method == http.MethodGet {
 			if r.URL.Query().Get("financial_status") == "partially_paid" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
@@ -159,6 +172,9 @@ func TestForwardOrdersDryRunSkipsWrite(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
