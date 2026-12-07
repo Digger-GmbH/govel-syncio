@@ -430,6 +430,10 @@ func TestForwardOrdersPagesAndDoesNotDuplicateWhenMappingSaveFails(t *testing.T)
 			order := ShopifyOrder{ID: id, Name: "#" + strconv.FormatInt(id, 10), NoteAttributes: body.NoteAttributes}
 			created = append(created, order)
 			_ = json.NewEncoder(w).Encode(order)
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 4}},
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -443,6 +447,9 @@ func TestForwardOrdersPagesAndDoesNotDuplicateWhenMappingSaveFails(t *testing.T)
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)

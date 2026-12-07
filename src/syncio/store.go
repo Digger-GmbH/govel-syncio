@@ -34,8 +34,15 @@ type Connection struct {
 	InventoryDirection     string   `json:"inventory_direction"` // source_to_dest | dest_to_source | two_way
 	// ConflictPolicy applies when InventoryDirection is two_way and quantities differ.
 	// source_wins | dest_wins | newest. Default newest (manifest column default).
-	ConflictPolicy        string          `json:"conflict_policy,omitempty"`
-	LocationLinks         []LocationLink  `json:"location_links,omitempty"`
+	ConflictPolicy string         `json:"conflict_policy,omitempty"`
+	LocationLinks  []LocationLink `json:"location_links,omitempty"`
+	// WarehouseShopID is the govel shop whose stock gates order forward (ffhead / Lager).
+	// Empty uses SourceShopID. This repo has no hardcoded ffhead shop id; the source
+	// shop is the fulfillment side orders are created on.
+	WarehouseShopID string `json:"warehouse_shop_id,omitempty"`
+	// WarehouseLocationID is the Shopify location on the warehouse shop.
+	// Empty uses the location map's source_location_id for that destination.
+	WarehouseLocationID   string          `json:"warehouse_location_id,omitempty"`
 	MatchByBarcode        bool            `json:"match_by_barcode"`
 	CreateMissingProducts bool            `json:"create_missing_products"`
 	AttributeToggles      map[string]bool `json:"attribute_toggles"`

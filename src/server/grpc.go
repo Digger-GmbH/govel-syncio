@@ -83,6 +83,12 @@ func (s *GRPCServer) UpsertConnection(ctx context.Context, req *proto.UpsertConn
 	if req.OrderForwardingEnabled != nil {
 		in.OrderForwardingEnabled = req.GetOrderForwardingEnabled()
 	}
+	// Proto has no warehouse fields. Keep a location/shop set over HTTP so a gRPC
+	// upsert does not clear the ffhead / Lager stock-gate target.
+	if prev, ok := s.Store.Get(in.ID); ok && in.ID != "" {
+		in.WarehouseShopID = prev.WarehouseShopID
+		in.WarehouseLocationID = prev.WarehouseLocationID
+	}
 	saved, err := s.Store.Upsert(in)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())

@@ -66,14 +66,105 @@ func isPaidFinancial(status string) bool {
 	}
 }
 
+type warehouseLevels struct {
+	levels map[int64]inventoryLevel
+	err    error
+}
+
+// warehouseStockTarget is the shop and Shopify location whose available qty gates
+// order forward. There is no ffhead shop id in this repo. The source shop is the
+// fulfillment side (CreateOrder). warehouse_shop_id overrides that shop.
+// warehouse_location_id overrides the location map's source location, which is
+// the warehouse (Lager) side of the mapped pair.
+func warehouseStockTarget(conn Connection, destID string) (shopID, locationID string, ok bool) {
+	shopID = strings.TrimSpace(conn.WarehouseShopID)
+	if shopID == "" {
+		shopID = strings.TrimSpace(conn.SourceShopID)
+	}
+	locationID = strings.TrimSpace(conn.WarehouseLocationID)
+	if locationID == "" {
+		if link, found := firstLocationLink(conn, destID); found {
+			locationID = strings.TrimSpace(link.SourceLocationID)
+		}
+	}
+	if shopID == "" || locationID == "" {
+		return "", "", false
+	}
+	return shopID, locationID, true
+}
+
+func (e *Engine) warehouseLevels(ctx context.Context, conn Connection, destID string, cache map[string]warehouseLevels) (shopID, locationID string, levels map[int64]inventoryLevel, err error) {
+	shopID, locationID, ok := warehouseStockTarget(conn, destID)
+	if !ok {
+		return "", "", nil, fmt.Errorf("warehouse location unknown")
+	}
+	key := shopID + "\n" + locationID
+	if got, hit := cache[key]; hit {
+		return shopID, locationID, got.levels, got.err
+	}
+	// A failed or missing levels read is unknown stock. Do not fall back to the
+	// variant's inventory_quantity: that number is not this warehouse location.
+	levels, err = e.Shopify.ListInventoryLevels(ctx, shopID, locationID)
+	cache[key] = warehouseLevels{levels: levels, err: err}
+	return shopID, locationID, levels, err
+}
+
+// gateLinesByWarehouseStock keeps lines whose warehouse available qty is > 0.
+// A variant absent from the levels map, or with qty <= 0, is not in stock.
+// The returned omitted labels are source variant ids (and SKU when present).
+func gateLinesByWarehouseStock(levels map[int64]inventoryLevel, lines []CreateOrderLineItem) (kept []CreateOrderLineItem, omitted []string) {
+	for _, li := range lines {
+		label := strconv.FormatInt(li.VariantID, 10)
+		if li.SKU != "" {
+			label = li.SKU + "/" + label
+		}
+		lv, ok := levels[li.VariantID]
+		if !ok {
+			omitted = append(omitted, label+" (unknown)")
+			continue
+		}
+		if lv.Available <= 0 {
+			omitted = append(omitted, fmt.Sprintf("%s (qty %d)", label, lv.Available))
+			continue
+		}
+		kept = append(kept, li)
+	}
+	return kept, omitted
+}
+
+func blockedActionDetail(actions []OrderForwardAction) string {
+	parts := make([]string, 0)
+	for _, a := range actions {
+		if a.Action != "blocked" || strings.TrimSpace(a.Reason) == "" {
+			continue
+		}
+		id := a.DestOrderID
+		if id == "" {
+			id = "order"
+		}
+		parts = append(parts, id+": "+a.Reason)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	msg := strings.Join(parts, "; ")
+	const max = 800
+	if len(msg) > max {
+		msg = msg[:max]
+	}
+	return msg
+}
+
 // ForwardOrders creates equivalent paid destination orders on the source shop for fulfillment.
 func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun bool) (res *OrderForwardResult, err error) {
 	defer func() {
 		blocked := int32(0)
+		detail := ""
 		if res != nil {
 			blocked = res.Blocked
+			detail = blockedActionDetail(res.Actions)
 		}
-		e.recordJob(connectionID, "forward_orders", dryRun, err, blocked, "")
+		e.recordJob(connectionID, "forward_orders", dryRun, err, blocked, "", detail)
 	}()
 	res, err = e.forwardOrders(ctx, connectionID, dryRun)
 	return res, err
@@ -85,7 +176,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		return nil, fmt.Errorf("connection not found")
 	}
 	res := &OrderForwardResult{
-		Notes: "dest paid/open orders → source CreateOrder (orders.write); link via govel_syncio_order_mapping + note_attributes",
+		Notes: "dest paid/open orders → source CreateOrder (orders.write); stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; link via govel_syncio_order_mapping + note_attributes",
 	}
 	if !conn.Enabled || !conn.OrderForwardingEnabled {
 		res.Notes = "order forwarding disabled on connection"
@@ -109,6 +200,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		orders = append(orders, partial...)
 
 		variantMap := destVariantToSource(e.Store.ListMappings(conn.ID, destID))
+		levelCache := map[string]warehouseLevels{}
 
 		seen := map[int64]struct{}{}
 		for _, o := range orders {
@@ -207,21 +299,68 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				continue
 			}
 
+			shopID, locID, levels, stockErr := e.warehouseLevels(ctx, conn, destID, levelCache)
+			if stockErr != nil {
+				action.Action = "blocked"
+				if shopID == "" || locID == "" {
+					action.Reason = "stock gate: warehouse location unknown; set warehouse_location_id (ffhead / Lager) or a source location on the location map. Unknown stock is not in stock"
+				} else {
+					action.Reason = fmt.Sprintf("stock gate: warehouse inventory unknown at shop %s location %s: %s", shopID, locID, stockErr.Error())
+				}
+				res.Blocked++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
+			kept, omitted := gateLinesByWarehouseStock(levels, lineItems)
+			if len(kept) == 0 {
+				action.Action = "blocked"
+				action.Reason = "stock gate: no warehouse stock for " + strings.Join(omitted, ", ") + "; order not forwarded"
+				res.Blocked++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
+			lineItems = kept
+			// Skip-line: in-stock lines are forwarded and the mapping is create-once,
+			// so omitted lines are not retried later. They stay on the source note.
+			omitNote := ""
+			if len(omitted) > 0 {
+				omitNote = "stock gate omitted lines without warehouse stock: " + strings.Join(omitted, ", ")
+			}
+
 			res.Planned++
 			action.Action = "forward"
+			if omitNote != "" {
+				action.Reason = omitNote
+			}
 			note := strings.TrimSpace(o.Note)
 			fwdNote := fmt.Sprintf("Syncio forward from dest order %s (%s shop %s)", o.Name, destOrderID, destID)
 			if note != "" {
 				fwdNote = note + "\n" + fwdNote
+			}
+			if omitNote != "" {
+				fwdNote = fwdNote + "\n" + omitNote
 			}
 			tags := "syncio,forwarded"
 			if strings.TrimSpace(o.Tags) != "" {
 				tags = o.Tags + ",syncio,forwarded"
 			}
 			if dryRun {
-				action.Reason = "dry_run"
+				if action.Reason != "" {
+					action.Reason += "; dry_run"
+				} else {
+					action.Reason = "dry_run"
+				}
 				res.Actions = append(res.Actions, action)
 				continue
+			}
+			noteAttrs := []NoteAttribute{
+				{Name: "syncio_dest_order_id", Value: destOrderID},
+				{Name: "syncio_dest_order_name", Value: o.Name},
+				{Name: "syncio_dest_shop_id", Value: destID},
+				{Name: "syncio_connection_id", Value: conn.ID},
+			}
+			if omitNote != "" {
+				noteAttrs = append(noteAttrs, NoteAttribute{Name: "syncio_stock_gate_omitted", Value: strings.Join(omitted, ", ")})
 			}
 			created, err := e.Shopify.CreateOrder(ctx, conn.SourceShopID, CreateOrderInput{
 				Email: o.Email, FinancialStatus: "paid", Note: fwdNote, Tags: tags,
@@ -229,12 +368,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				LineItems:          lineItems,
 				ShippingAddress:    o.ShippingAddress,
 				BillingAddress:     o.BillingAddress,
-				NoteAttributes: []NoteAttribute{
-					{Name: "syncio_dest_order_id", Value: destOrderID},
-					{Name: "syncio_dest_order_name", Value: o.Name},
-					{Name: "syncio_dest_shop_id", Value: destID},
-					{Name: "syncio_connection_id", Value: conn.ID},
-				},
+				NoteAttributes:     noteAttrs,
 			})
 			if err != nil {
 				action.Action = "blocked"
@@ -271,7 +405,7 @@ func (e *Engine) SyncFulfillments(ctx context.Context, connectionID string, dryR
 		if res != nil {
 			blocked = res.Blocked
 		}
-		e.recordJob(connectionID, "fulfillments", dryRun, err, blocked, "")
+		e.recordJob(connectionID, "fulfillments", dryRun, err, blocked, "", "")
 	}()
 	res, err = e.syncFulfillments(ctx, connectionID, dryRun)
 	return res, err

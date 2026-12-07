@@ -93,7 +93,7 @@ Required env (Homolab):
 
 ### Cache-bust after activate
 
-`*-entry.js` loads ESM/CSS with `?v=` (`ASSET_VERSION`, currently `0.3.0`). After plugin **upgrade/activate**, hard-refresh the Syncio Space tab or purge `/public/plugins/govelSyncio/assets/admin/*` if CDN pins stale assets.
+`*-entry.js` loads ESM/CSS with `?v=` (`ASSET_VERSION`, currently `0.3.1`). After plugin **upgrade/activate**, hard-refresh the Syncio Space tab or purge `/public/plugins/govelSyncio/assets/admin/*` if CDN pins stale assets.
 
 ## Max: how to open it on govel.dev
 
@@ -113,7 +113,7 @@ Required env (Homolab):
 
 ## Homolab deploy steps still needed after merge
 
-1. Build/push `govel-syncio` image with **0.3.0** (or re-zip inbox including new assets). Set `DATABASE_URL` before the new process starts.
+1. Build/push `govel-syncio` image with **0.3.1** (or re-zip inbox including new assets). Set `DATABASE_URL` before the new process starts.
 2. Admin → Plugins → upgrade/activate **`govelSyncio`** — then **restore** any wiped `SHOPIFY_HTTP_BASE` / ports / `nodeSelector` / secretRef if Activate replaced the Deployment.
 3. Apply `docs/fixtures/syncio-space-dashboard.sql` against Homolab Postgres.
 4. Confirm assets 200 + open Syncio Space on govel.dev.

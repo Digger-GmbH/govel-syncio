@@ -69,6 +69,8 @@ func connJSON(c syncio.Connection) map[string]any {
 		"inventory_direction":      c.InventoryDirection,
 		"conflict_policy":          c.ConflictPolicy,
 		"location_links":           c.LocationLinks,
+		"warehouse_shop_id":        c.WarehouseShopID,
+		"warehouse_location_id":    c.WarehouseLocationID,
 		"match_by_barcode":         c.MatchByBarcode,
 		"create_missing_products":  c.CreateMissingProducts,
 		"attribute_toggles":        toggles,

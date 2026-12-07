@@ -12,6 +12,8 @@ const emptyForm = () => ({
   conflict_policy: "newest",
   source_location_id: "",
   dest_location_id: "",
+  warehouse_shop_id: "",
+  warehouse_location_id: "",
   match_by_barcode: true,
   create_missing_products: false,
   attribute_toggles: {},
@@ -110,6 +112,8 @@ export function mount(root, { apiBase } = {}) {
       conflict_policy: c.conflict_policy || "newest",
       source_location_id: (c.location_links && c.location_links[0] && c.location_links[0].source_location_id) || "",
       dest_location_id: (c.location_links && c.location_links[0] && c.location_links[0].dest_location_id) || "",
+      warehouse_shop_id: c.warehouse_shop_id || "",
+      warehouse_location_id: c.warehouse_location_id || "",
       match_by_barcode: !!c.match_by_barcode,
       create_missing_products: !!c.create_missing_products,
       attribute_toggles: { ...(c.attribute_toggles || {}) },
@@ -267,6 +271,18 @@ export function mount(root, { apiBase } = {}) {
               value: state.form.dest_location_id || "",
               placeholder: "Shopify location id on each destination",
               onInput: (e) => { state.form.dest_location_id = e.target.value; },
+            }),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Warehouse shop (ffhead)" }),
+            shopSelect(state.form.warehouse_shop_id || "", (v) => { state.form.warehouse_shop_id = v; }, "Empty uses the source shop"),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Warehouse location id (ffhead / Lager)" }),
+            el("input", {
+              value: state.form.warehouse_location_id || "",
+              placeholder: "Empty uses the source location on the location map",
+              onInput: (e) => { state.form.warehouse_location_id = e.target.value; },
             }),
           ]),
           el("div", { className: "form-row" }, [
