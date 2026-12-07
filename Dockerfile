@@ -24,6 +24,11 @@ COPY --from=builder /workspace/manifest.json /app/manifest.json
 
 RUN mkdir -p /app/data
 
-EXPOSE 50051 8080
+# The host publishes only the first EXPOSE line
+# (govel_plugin_system app/services/plugins/runtime_config.go).
+# The HTTP proxy dials 8080 when the route has no port. Keep 8080 first.
+# gRPC 50051 is dialed separately and is not published by that parser.
+EXPOSE 8080
+EXPOSE 50051
 
 ENTRYPOINT ["/app/govel-syncio"]

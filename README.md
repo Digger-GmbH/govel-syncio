@@ -39,8 +39,8 @@ Deferred: payouts, WooCommerce.
 | `CONNECTIONS_STORE_PATH` | Default `data/connections.json` |
 | `SYNCIO_CONNECTIONS_JSON` | Optional bootstrap JSON |
 | `SHOPIFY_HTTP_BASE` | govel-shopify HTTP base (default `http://127.0.0.1:8081`) |
-| `DATABASE_URL` | Postgres DSN for manifest tables. Required in production. Also `PLUGIN_DATABASE_URL`, `GOVEL_DATABASE_URL`, `POSTGRES_URL`, or `DB_HOST`+`DB_USER`+`DB_NAME` |
-| `SYNCIO_ALLOW_JSON_STORE` | `1` only for local dev without Postgres |
+| `DATABASE_URL` | Postgres DSN for manifest tables. Also `PLUGIN_DATABASE_URL`, `GOVEL_DATABASE_URL`, `PG_DATABASE_URL`, `POSTGRES_URL`, or `DB_HOST`+`DB_USER`+`DB_NAME`. The host does not inject this. If unset, the process stays up and refuses sync and writes |
+| `SYNCIO_ALLOW_JSON_STORE` | `1` only for local dev without Postgres. Not a production fallback |
 | `SYNCIO_SCHEDULE_INTERVAL` | In-process sync interval (default `15m`, `0` disables the ticker) |
 | `SYNCIO_WEBHOOK_SECRET` | Secret for `POST /api/webhooks/shopify` (`X-Syncio-Webhook-Secret`) |
 
@@ -69,7 +69,7 @@ Plugin-owned recipes: `docs/fixtures/syncio-jobs.json`. Create via Govel Admin â
 
 ## Manifest / install
 
-- Plugin id: `govelSyncio` (version **0.3.1**)
+- Plugin id: `govelSyncio` (version **0.3.2**)
 - Tables: `govel_syncio_connection` (`conflict_policy` default `newest`), `_destination`, `_attribute_toggle`, `_product_mapping`, `_order_mapping`, `_sync_cursor` (`last_error`, `status`), `_location_map`
 - gRPC: `plugins.govel_syncio.v1.SyncioService` / descriptor `proto/syncio.desc`
 - Admin widgets: Syncio Connections + Syncio Dashboard (Space)

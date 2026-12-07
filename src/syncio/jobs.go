@@ -2,11 +2,22 @@ package syncio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"time"
 )
+
+func (e *Engine) blockSync() error {
+	if e == nil || strings.TrimSpace(e.SyncDisabled) == "" {
+		return nil
+	}
+	if e.SyncDisabled == ErrDatabaseNotConfigured.Error() {
+		return ErrDatabaseNotConfigured
+	}
+	return errors.New(e.SyncDisabled)
+}
 
 func (e *Engine) recordJob(connectionID, kind string, dryRun bool, runErr error, blocked int32, cursor, blockedDetail string) {
 	if dryRun || e == nil || e.Store == nil || connectionID == "" {
@@ -62,6 +73,10 @@ type ScheduledReport struct {
 // The process ticker and POST /api/jobs/scheduled both call this. It is not an on-demand-only RPC.
 func (e *Engine) RunScheduled(ctx context.Context) []ScheduledReport {
 	if e == nil || e.Store == nil {
+		return nil
+	}
+	if err := e.blockSync(); err != nil {
+		log.Printf("scheduled sync skipped: %v", err)
 		return nil
 	}
 	var out []ScheduledReport
@@ -124,6 +139,9 @@ func summarize(res any, err error) string {
 func (e *Engine) HandleShopifyWebhook(ctx context.Context, topic, shopID string) (int, error) {
 	if e == nil || e.Store == nil {
 		return 0, fmt.Errorf("engine not configured")
+	}
+	if err := e.blockSync(); err != nil {
+		return 0, err
 	}
 	topic = strings.ToLower(strings.TrimSpace(topic))
 	if shopID == "" {

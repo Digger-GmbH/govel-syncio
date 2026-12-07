@@ -15,7 +15,7 @@
   "use strict";
 
   var ASSET_BASE = "/public/plugins/govelSyncio/assets/admin";
-  var ASSET_VERSION = "0.3.1";
+  var ASSET_VERSION = "0.3.2";
 
   function resolveRoot(containerId) {
     if (!containerId) return null;

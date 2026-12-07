@@ -5,12 +5,17 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 )
+
+// ErrDatabaseNotConfigured is returned when a write is attempted without Postgres
+// and without the explicit JSON-store flag. Sync jobs must not run in that mode.
+var ErrDatabaseNotConfigured = errors.New("no Postgres DSN: refusing to persist sync state (set DATABASE_URL or PG_DATABASE_URL on the plugin, or SYNCIO_ALLOW_JSON_STORE=1 for local dev only)")
 
 func newID() string {
 	var b [16]byte
@@ -122,6 +127,16 @@ type Store struct {
 	data           storeFile
 	db             *sql.DB
 	failOrderSaves int
+	// readOnly is the degraded store: reads succeed, writes return ErrDatabaseNotConfigured.
+	readOnly bool
+	// ephemeral skips the JSON file. Combined with readOnly it is not a silent data-loss path.
+	ephemeral bool
+}
+
+// NewDegradedStore is an in-memory store that refuses writes.
+// Used when no DSN is configured and SYNCIO_ALLOW_JSON_STORE is not set.
+func NewDegradedStore() *Store {
+	return &Store{readOnly: true, ephemeral: true}
 }
 
 func NewStore(path string) (*Store, error) {
@@ -145,9 +160,19 @@ func NewStore(path string) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) errReadOnly() error {
+	if s != nil && s.readOnly {
+		return ErrDatabaseNotConfigured
+	}
+	return nil
+}
+
 func (s *Store) flushLocked() error {
 	if s.db != nil {
 		return s.savePostgres()
+	}
+	if s.ephemeral || s.path == "" {
+		return nil
 	}
 	b, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
@@ -228,6 +253,9 @@ func normalizeConnection(c Connection, isCreate bool) Connection {
 }
 
 func (s *Store) Upsert(in Connection) (Connection, error) {
+	if err := s.errReadOnly(); err != nil {
+		return Connection{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -272,6 +300,9 @@ func (s *Store) Upsert(in Connection) (Connection, error) {
 }
 
 func (s *Store) Delete(id string) bool {
+	if s.readOnly {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	found := false
@@ -331,6 +362,9 @@ func (s *Store) ListMappings(connectionID, destShopID string) []ProductMapping {
 }
 
 func (s *Store) UpsertMapping(in ProductMapping) (ProductMapping, error) {
+	if err := s.errReadOnly(); err != nil {
+		return ProductMapping{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -401,6 +435,9 @@ func (s *Store) FindOrderMapping(connectionID, destShopID, destOrderID string) (
 }
 
 func (s *Store) UpsertOrderMapping(in OrderMapping) (OrderMapping, error) {
+	if err := s.errReadOnly(); err != nil {
+		return OrderMapping{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -462,6 +499,9 @@ func (s *Store) ListCursors(connectionID string) []SyncCursor {
 }
 
 func (s *Store) UpsertCursor(in SyncCursor) (SyncCursor, error) {
+	if err := s.errReadOnly(); err != nil {
+		return SyncCursor{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()

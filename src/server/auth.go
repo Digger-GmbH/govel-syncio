@@ -13,9 +13,16 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// pluginRoutePrefix is the host proxy path. The host strips it before proxying
+// (stripMatchedRoutePrefix). Requests that still carry it — direct hits, or a
+// host that did not strip — are served from the same routes.
+const pluginRoutePrefix = "/plugins/govelSyncio"
+
 // ServeHTTP gates mutating requests on the host header X-Govel-Groups.
 // Identity in the JSON body is ignored. CORS is not opened to *.
+// When the process has no database, mutations return 503 and sync does not run.
 func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	r = requestWithoutPluginPrefix(r)
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -24,7 +31,43 @@ func (h *HTTPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "admin or administration group required")
 		return
 	}
+	if isMutatingMethod(r.Method) && h.syncDisabled() != "" {
+		writeErr(w, http.StatusServiceUnavailable, h.syncDisabled())
+		return
+	}
 	h.Mux.ServeHTTP(w, r)
+}
+
+func stripPluginPrefix(path string) string {
+	switch {
+	case path == pluginRoutePrefix || path == pluginRoutePrefix+"/":
+		return "/"
+	case strings.HasPrefix(path, pluginRoutePrefix+"/"):
+		rest := strings.TrimPrefix(path, pluginRoutePrefix)
+		if rest == "" {
+			return "/"
+		}
+		return rest
+	default:
+		return path
+	}
+}
+
+func requestWithoutPluginPrefix(r *http.Request) *http.Request {
+	path := stripPluginPrefix(r.URL.Path)
+	if path == r.URL.Path {
+		return r
+	}
+	cloned := r.Clone(r.Context())
+	u := *r.URL
+	u.Path = path
+	u.RawPath = ""
+	cloned.URL = &u
+	cloned.RequestURI = path
+	if r.URL.RawQuery != "" {
+		cloned.RequestURI += "?" + r.URL.RawQuery
+	}
+	return cloned
 }
 
 func isMutatingMethod(method string) bool {

@@ -157,6 +157,9 @@ func blockedActionDetail(actions []OrderForwardAction) string {
 
 // ForwardOrders creates equivalent paid destination orders on the source shop for fulfillment.
 func (e *Engine) ForwardOrders(ctx context.Context, connectionID string, dryRun bool) (res *OrderForwardResult, err error) {
+	if err := e.blockSync(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		blocked := int32(0)
 		detail := ""
@@ -400,6 +403,9 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 
 // SyncFulfillments copies source tracking/fulfillment status onto mapped destination orders.
 func (e *Engine) SyncFulfillments(ctx context.Context, connectionID string, dryRun bool) (res *FulfillmentSyncResult, err error) {
+	if err := e.blockSync(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		blocked := int32(0)
 		if res != nil {
