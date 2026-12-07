@@ -1,0 +1,121 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Digger-GmbH/govel-syncio/src/syncio"
+)
+
+func degradedServer(t *testing.T) *HTTPServer {
+	t.Helper()
+	store := syncio.NewDegradedStore()
+	engine := &syncio.Engine{Store: store, SyncDisabled: syncio.ErrDatabaseNotConfigured.Error()}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "admin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "admin", "ping.js"), []byte("/*ping*/"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHTTPServer(store, engine, nil, dir)
+	h.StoreMode = syncio.StoreModeDegraded
+	return h
+}
+
+func TestRootAndPrefixedHTMLWhenDegraded(t *testing.T) {
+	h := degradedServer(t)
+	for _, path := range []string{"/", "/plugins/govelSyncio", "/plugins/govelSyncio/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status %d body %s", path, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+			t.Fatalf("%s content-type %q", path, ct)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, `id="syncio-degraded"`) || !strings.Contains(body, "Database is not configured") {
+			t.Fatalf("%s missing banner: %s", path, body)
+		}
+		if !strings.Contains(body, `id="app"`) {
+			t.Fatalf("%s missing app mount", path)
+		}
+	}
+}
+
+func TestStaticAssetsBothPrefixes(t *testing.T) {
+	h := degradedServer(t)
+	for _, path := range []string{"/assets/admin/ping.js", "/plugins/govelSyncio/assets/admin/ping.js"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status %d", path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "ping") {
+			t.Fatalf("%s body %q", path, rec.Body.String())
+		}
+	}
+}
+
+func TestHealth200WithoutDatabase(t *testing.T) {
+	h := degradedServer(t)
+	for _, path := range []string{"/api/health", "/plugins/govelSyncio/api/health"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status %d %s", path, rec.Code, rec.Body.String())
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["status"] != "degraded" || body["sync"] != "disabled" || body["store"] != syncio.StoreModeDegraded {
+			t.Fatalf("%s %+v", path, body)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/dashboard", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dashboard %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"degraded":true`) {
+		t.Fatalf("dashboard body %s", rec.Body.String())
+	}
+}
+
+func TestSyncJobsRefusedWhenDegraded(t *testing.T) {
+	h := degradedServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/plugins/govelSyncio/api/jobs/scheduled", bytes.NewBufferString(`{}`))
+	req.Header.Set("X-Govel-Groups", "admin")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "no Postgres DSN") {
+		t.Fatalf("body %s", rec.Body.String())
+	}
+
+	create := httptest.NewRequest(http.MethodPost, "/api/connections", bytes.NewBufferString(`{"name":"x","source_shop_id":"s"}`))
+	create.Header.Set("X-Govel-Groups", "admin")
+	crec := httptest.NewRecorder()
+	h.ServeHTTP(crec, create)
+	if crec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("create %d %s", crec.Code, crec.Body.String())
+	}
+	if len(h.Store.List()) != 0 {
+		t.Fatal("degraded store persisted a connection")
+	}
+}

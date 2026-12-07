@@ -12,6 +12,9 @@ import (
 type Engine struct {
 	Store   *Store
 	Shopify *ShopifyClient
+	// SyncDisabled is set when there is no Postgres and the JSON store was not
+	// explicitly enabled. Job entry points return this error and do not call Shopify.
+	SyncDisabled string
 }
 
 type variantRef struct {
@@ -120,6 +123,9 @@ type MapResult struct {
 }
 
 func (e *Engine) MapProductsBySku(ctx context.Context, connectionID, destShopID string, dryRun bool) (res *MapResult, err error) {
+	if err := e.blockSync(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		e.recordJob(connectionID, "map_products", dryRun, err, 0, "", "")
 	}()
@@ -225,6 +231,9 @@ type InventoryResult struct {
 }
 
 func (e *Engine) SyncInventory(ctx context.Context, connectionID string, dryRun bool) (res *InventoryResult, err error) {
+	if err := e.blockSync(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		cursor := ""
 		blocked := int32(0)
@@ -291,6 +300,9 @@ func buildAttributePayload(src variantRef, enabledAttrs []string) map[string]any
 }
 
 func (e *Engine) SyncProducts(ctx context.Context, connectionID string, dryRun bool) (res *ProductSyncResult, err error) {
+	if err := e.blockSync(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		blocked := int32(0)
 		if res != nil {

@@ -23,29 +23,33 @@ func env(key, fallback string) string {
 
 func main() {
 	storePath := env("CONNECTIONS_STORE_PATH", "data/connections.json")
-	var store *syncio.Store
-	var err error
-	if dsn := syncio.ResolveDatabaseDSN(); dsn != "" {
-		store, err = syncio.OpenPostgres(context.Background(), dsn)
-		if err != nil {
-			log.Fatalf("postgres store: %v", err)
-		}
-		log.Printf("state store: postgres manifest tables")
-	} else if os.Getenv("SYNCIO_ALLOW_JSON_STORE") == "1" {
-		store, err = syncio.NewStore(storePath)
-		if err != nil {
-			log.Fatalf("connection store: %v", err)
-		}
-		log.Printf("SYNCIO_ALLOW_JSON_STORE=1: JSON file %s is dropped on pod restart without a volume", storePath)
-	} else {
-		log.Fatal("DATABASE_URL is required (also accepted: PLUGIN_DATABASE_URL, GOVEL_DATABASE_URL, POSTGRES_URL, or DB_HOST+DB_USER+DB_NAME). Set SYNCIO_ALLOW_JSON_STORE=1 only for local dev.")
+	store, mode, err := syncio.OpenFromEnv(context.Background(), storePath)
+	if err != nil {
+		log.Fatalf("state store (%s): %v", mode, err)
 	}
-	if err := store.BootstrapFromJSON(os.Getenv("SYNCIO_CONNECTIONS_JSON")); err != nil {
+	switch mode {
+	case syncio.StoreModePostgres:
+		log.Printf("state store: postgres manifest tables")
+	case syncio.StoreModeJSON:
+		log.Printf("SYNCIO_ALLOW_JSON_STORE=1: JSON file %s is dropped on pod restart without a volume", storePath)
+	case syncio.StoreModeDegraded:
+		log.Printf("degraded: no Postgres DSN (accepted: DATABASE_URL, PLUGIN_DATABASE_URL, GOVEL_DATABASE_URL, PG_DATABASE_URL, POSTGRES_URL, or DB_HOST+DB_USER+DB_NAME). Serving health, dashboard, and / without persisting. Sync jobs are disabled. SYNCIO_ALLOW_JSON_STORE=1 is local-only.")
+	default:
+		log.Fatalf("unknown store mode %q", mode)
+	}
+	if mode == syncio.StoreModeDegraded {
+		if os.Getenv("SYNCIO_CONNECTIONS_JSON") != "" {
+			log.Printf("ignoring SYNCIO_CONNECTIONS_JSON: no database, and the JSON store is not enabled")
+		}
+	} else if err := store.BootstrapFromJSON(os.Getenv("SYNCIO_CONNECTIONS_JSON")); err != nil {
 		log.Fatalf("bootstrap connections: %v", err)
 	}
 
 	shopify := syncio.NewShopifyClient(env("SHOPIFY_HTTP_BASE", "http://127.0.0.1:8081"))
 	engine := &syncio.Engine{Store: store, Shopify: shopify}
+	if mode == syncio.StoreModeDegraded {
+		engine.SyncDisabled = syncio.ErrDatabaseNotConfigured.Error()
+	}
 	grpcSrv := server.NewGRPCServer(store, engine)
 
 	grpcAddr := env("GRPC_ADDR", ":50051")
@@ -55,7 +59,11 @@ func main() {
 	}
 	gs := grpc.NewServer(grpc.UnaryInterceptor(server.AdminUnaryInterceptor()))
 	proto.RegisterSyncioServiceServer(gs, grpcSrv)
-	startSchedule(engine)
+	if engine.SyncDisabled != "" {
+		log.Printf("in-process schedule not started: %s", engine.SyncDisabled)
+	} else {
+		startSchedule(engine)
+	}
 
 	go func() {
 		log.Printf("gRPC listening on %s", grpcAddr)
@@ -65,6 +73,7 @@ func main() {
 	}()
 
 	httpSrv := server.NewHTTPServer(store, engine, shopify, "assets")
+	httpSrv.StoreMode = mode
 	httpAddr := env("HTTP_ADDR", ":8080")
 	log.Printf("HTTP listening on %s (Admin SPA + JSON API); shopify=%s", httpAddr, shopify.BaseURL)
 	if err := http.ListenAndServe(httpAddr, httpSrv); err != nil {

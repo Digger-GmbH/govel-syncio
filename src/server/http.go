@@ -14,6 +14,15 @@ type HTTPServer struct {
 	Engine  *syncio.Engine
 	Shopify *syncio.ShopifyClient
 	Mux     *http.ServeMux
+	// StoreMode is postgres, json, or degraded. Empty means the caller did not say.
+	StoreMode string
+}
+
+func (h *HTTPServer) syncDisabled() string {
+	if h == nil || h.Engine == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.Engine.SyncDisabled)
 }
 
 func NewHTTPServer(store *syncio.Store, engine *syncio.Engine, shopify *syncio.ShopifyClient, staticDir string) *HTTPServer {
@@ -82,7 +91,22 @@ func (h *HTTPServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	// 200 without a database so the host proxy can reach the process while degraded.
+	body := map[string]string{"status": "ok", "sync": "enabled"}
+	if mode := strings.TrimSpace(h.StoreMode); mode != "" {
+		body["store"] = mode
+	}
+	if detail := h.syncDisabled(); detail != "" {
+		body["status"] = "degraded"
+		body["sync"] = "disabled"
+		body["store"] = syncio.StoreModeDegraded
+		body["detail"] = detail
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleDashboard returns a Space-facing overview: connections, mapping counts, last sync hints.
@@ -141,7 +165,7 @@ func (h *HTTPServer) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"summary": map[string]any{
 			"connection_count":      len(conns),
 			"enabled_count":         enabled,
@@ -149,7 +173,12 @@ func (h *HTTPServer) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			"order_mapping_count":   totalOrders,
 		},
 		"connections": rows,
-	})
+	}
+	if detail := h.syncDisabled(); detail != "" {
+		payload["degraded"] = true
+		payload["detail"] = detail
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (h *HTTPServer) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -162,12 +191,25 @@ func (h *HTTPServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// would hit host /api/… and fail. Prefer public AdminUI assets when present
 	// (same files AdminUIAction copies); fall back to plugin-served /assets/.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(`<!doctype html>
+	_, _ = w.Write([]byte(connectionsPage(h.syncDisabled())))
+}
+
+func connectionsPage(degradedDetail string) string {
+	banner := ""
+	if degradedDetail != "" {
+		banner = `<div id="syncio-degraded" role="status" style="margin:16px;padding:14px 16px;background:#fff4d6;border:1px solid #e0b000;border-radius:8px;color:#3d3200;font:15px/1.45 sans-serif">
+<strong>Database is not configured.</strong> This page is up, but connections are not saved and sync jobs will not run.
+Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio plugin environment (Admin → Plugins → govelSyncio → env).
+<code>SYNCIO_ALLOW_JSON_STORE=1</code> is local-only and is not used here.
+<div style="margin-top:8px">` + templateEscape(degradedDetail) + `</div>
+</div>`
+	}
+	return `<!doctype html>
 <html><head><meta charset="utf-8"/><title>Syncio Connections</title>
 <link rel="stylesheet" href="/public/plugins/govelSyncio/assets/admin/govel-syncio-admin.css"/>
 <link rel="stylesheet" href="/assets/admin/govel-syncio-admin.css"/>
 </head><body>
-<div id="app"></div>
+` + banner + `<div id="app"></div>
 <script type="module">
 const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js";
 const LOCAL = "/assets/admin/connections.js";
@@ -183,7 +225,12 @@ async function boot() {
 }
 boot();
 </script>
-</body></html>`))
+</body></html>`
+}
+
+func templateEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+	return r.Replace(s)
 }
 
 func (h *HTTPServer) handleAttributes(w http.ResponseWriter, r *http.Request) {
