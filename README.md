@@ -69,7 +69,7 @@ Plugin-owned recipes: `docs/fixtures/syncio-jobs.json`. Create via Govel Admin â
 
 ## Manifest / install
 
-- Plugin id: `govelSyncio` (version **0.3.3**)
+- Plugin id: `govelSyncio` (version **0.3.4**)
 - Tables: `govel_syncio_connection` (`conflict_policy` default `newest`), `_destination`, `_attribute_toggle`, `_product_mapping`, `_order_mapping`, `_sync_cursor` (`last_error`, `status`), `_location_map`
 - gRPC: `plugins.govel_syncio.v1.SyncioService` / descriptor `proto/syncio.desc`
 - Admin widgets: Syncio Connections + Syncio Dashboard (Space)
