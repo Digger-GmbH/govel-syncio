@@ -22,9 +22,8 @@ Manifest keys: `adminUi.components[].syncioDashboardComponent`, widget `syncioDa
 
 | Path | What |
 |------|------|
-| **Primary:** [https://govel.dev/plugins/govelSyncio/](https://govel.dev/plugins/govelSyncio/) | Plugin-proxy SPA → Connections editor (create source ↔ destination). Login required. |
-| Space → **Syncio** → **Manage connections** | Same URL from the Space dashboard header / empty state. |
-| Dashboard widget **Syncio Connections** | IIFE `mountSyncioConnections` — attach on any IntraSPA dashboard. |
+| Space → **Syncio** → **Open Connections** | Mounts widget `Connections` (`window.mountSyncioConnections`) in the current space. Host navigation stays. |
+| Dashboard widget **Syncio Connections** | Same IIFE. Attach on any IntraSPA dashboard. |
 | Jet `/connections` | Alternate IntraSPA view (assets under `/public/plugins/govelSyncio/…`). |
 | `SYNCIO_CONNECTIONS_JSON` | Optional bootstrap only — not required for day-to-day CRUD. |
 
@@ -79,7 +78,7 @@ Required env (Homolab):
 
 - `SHOPIFY_HTTP_BASE=http://govel-govelshopify:8080` (live Service DNS; **not** `govel-shopify`)
 - `HTTP_ADDR=:8080`, `GRPC_ADDR=:50051`
-- `DATABASE_URL` (or `PLUGIN_DATABASE_URL`, `GOVEL_DATABASE_URL`, `PG_DATABASE_URL`, `POSTGRES_URL`, or `DB_HOST`+`DB_USER`+`DB_NAME`) pointing at the plugin Postgres schema. The host does **not** inject a DSN. Without one, **0.3.2 stays up** (health, dashboard, `/` with a degraded banner) and refuses sync and writes. `SYNCIO_ALLOW_JSON_STORE=1` is local-only.
+- `DATABASE_URL` (or `PLUGIN_DATABASE_URL`, `GOVEL_DATABASE_URL`, `PG_DATABASE_URL`, `POSTGRES_URL`, or `DB_HOST`+`DB_USER`+`DB_NAME`) pointing at the plugin Postgres schema. The host does **not** inject a DSN. Without one, **0.3.3 stays up** (health, dashboard, `/` with a degraded banner) and refuses sync and writes. `SYNCIO_ALLOW_JSON_STORE=1` is local-only.
 
 **Activate pitfall (known):** `admin_plugin_start` / `ensureDeployment` can wipe Deployment extras (`secretRef`, dual ports 8080+50051, amd64 `nodeSelector`). After Activate, re-attach env/ports/secretRef if Homolab still needs them — do **not** wipe those on purpose when activating.
 
@@ -93,7 +92,7 @@ Required env (Homolab):
 
 ### Cache-bust after activate
 
-`*-entry.js` loads ESM/CSS with `?v=` (`ASSET_VERSION`, currently `0.3.2`). After plugin **upgrade/activate**, hard-refresh the Syncio Space tab or purge `/public/plugins/govelSyncio/assets/admin/*` if CDN pins stale assets.
+`*-entry.js` loads ESM/CSS with `?v=` (`ASSET_VERSION`, currently `0.3.3`). After plugin **upgrade/activate**, hard-refresh the Syncio Space tab or purge `/public/plugins/govelSyncio/assets/admin/*` if CDN pins stale assets.
 
 ## Max: how to open it on govel.dev
 
@@ -102,20 +101,20 @@ Required env (Homolab):
 | Widget + assets | **govel-syncio** (`SyncioDashboard` / `Connections`) |
 | Install / auth | **govel_plugin_system** Plugin Admin (generic; **no** custom CRUD there) |
 | Space + dashboard rows | **This fixture** or GraphQL (not core seed) |
-| Connection CRUD | `/plugins/govelSyncio/` or **Manage connections** from Space |
+| Connection CRUD | **Open Connections** on the Syncio space (widget `mountSyncioConnections`) |
 | Live sync | Plugin healthy + `SHOPIFY_HTTP_BASE` + connections |
 
 1. Log in: [https://govel.dev](https://govel.dev) → Authentik.
 2. Space list → **Syncio** (slug `syncio`).
 3. Default dashboard: **Syncio** (slug `syncio`) — overview widget.
-4. Click **Open Connections** (header, green CTA bar, or the Connections summary card) — navigates to `/plugins/govelSyncio/`.
+4. Click **Open Connections** (header, green CTA bar, or the Connections summary card). The connections widget mounts in the current space. The host navigation stays. The click does not open `/plugins/govelSyncio/`.
 5. Create source ↔ destination; no `SYNCIO_CONNECTIONS_JSON` needed.
 
 ## Homolab deploy steps still needed after merge
 
-1. Build/push `govel-syncio` image with **0.3.2** (or re-zip inbox including new assets). Dockerfile `EXPOSE 8080` is first so a **newly created** Service publishes HTTP. The host only maps the first `EXPOSE` line and does not patch an existing Deployment when replicas are already > 0.
+1. Build/push `govel-syncio` image with **0.3.3** (or re-zip inbox including new assets). Dockerfile `EXPOSE 8080` is first so a **newly created** Service publishes HTTP. The host only maps the first `EXPOSE` line and does not patch an existing Deployment when replicas are already > 0.
 2. Admin → Plugins → upgrade/activate **`govelSyncio`**. Then set env on the plugin (Admin → Plugins → govelSyncio → env), not only on the host pod: `DATABASE_URL` or `PG_DATABASE_URL` (the host Hasura name). Also restore `SHOPIFY_HTTP_BASE=http://govel-govelshopify:8080`, and Service ports **8080 and 50051**, if Activate replaced the Deployment. `GET /plugins/govelSyncio/api/health` is 200 with `"status":"degraded"` until the DSN is set; sync stays off until then.
 3. If the Service `govel-govelsyncio` still has only port 50051, add 8080 (containerPort 8080) or delete the Deployment and Service and Activate again so they are recreated from the image. Recreate does not add 50051; add that Service port back for gRPC jobs.
 4. Apply `docs/fixtures/syncio-space-dashboard.sql` against Homolab Postgres if the Space rows are missing.
-5. Confirm assets 200 + open Syncio Space on govel.dev. Hard-refresh so `?v=0.3.2` loads.
+5. Confirm assets 200 + open Syncio Space on govel.dev. Hard-refresh so `?v=0.3.3` loads.
 6. Optional: create Jobs from `docs/fixtures/syncio-jobs.json` if not already present.

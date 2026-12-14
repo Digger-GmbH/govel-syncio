@@ -1,33 +1,58 @@
+let csrfTokenPromise = null;
+
+function readCsrfToken(doc) {
+  const meta = doc.querySelector('meta[name="csrf-token"]');
+  if (meta && meta.content) return meta.content.trim();
+  const el = doc.querySelector("[data-csrf-token]");
+  if (el && el.dataset && el.dataset.csrfToken) return el.dataset.csrfToken.trim();
+  if (el && el.getAttribute) {
+    const attr = el.getAttribute("data-csrf-token");
+    if (attr) return attr.trim();
+  }
+  return "";
+}
+
+// The host CSRF cookie is HttpOnly. The masked token is on the intra shell
+// (and on this document when the widget is embedded in that shell).
+function loadCsrfToken() {
+  const local = typeof document !== "undefined" ? readCsrfToken(document) : "";
+  if (local) return Promise.resolve(local);
+  if (typeof window !== "undefined" && window.__GOVEL_CSRF_TOKEN__) {
+    return Promise.resolve(String(window.__GOVEL_CSRF_TOKEN__).trim());
+  }
+  if (!csrfTokenPromise) {
+    csrfTokenPromise = fetch("/intra/", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((html) => {
+        if (!html || typeof DOMParser === "undefined") return "";
+        return readCsrfToken(new DOMParser().parseFromString(html, "text/html"));
+      })
+      .then((token) => {
+        if (!token) csrfTokenPromise = null;
+        return token || "";
+      })
+      .catch(() => {
+        csrfTokenPromise = null;
+        return "";
+      });
+  }
+  return csrfTokenPromise;
+}
+
 export function createApi(apiBase = "") {
   const base = apiBase.replace(/\/$/, "");
 
-  function getCsrfToken() {
-    try {
-      const meta = document.querySelector('meta[name="csrf-token"]');
-      if (meta && meta.content) return meta.content;
-      if (typeof window !== "undefined" && window.__GOVEL_CSRF_TOKEN__) {
-        return String(window.__GOVEL_CSRF_TOKEN__);
-      }
-      const el = document.querySelector("[data-csrf-token]");
-      if (el && el.dataset && el.dataset.csrfToken) return el.dataset.csrfToken;
-    } catch (_) {
-      /* ignore */
-    }
-    return "";
-  }
-
   async function request(path, options = {}) {
+    const { headers: optionHeaders, ...rest } = options;
     const headers = {
       "Content-Type": "application/json",
-      ...(options.headers || {}),
+      ...(optionHeaders || {}),
     };
-    const csrf = getCsrfToken();
-    if (csrf) {
-      headers["X-CSRF-Token"] = csrf;
-    }
+    const csrf = await loadCsrfToken();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
     const res = await fetch(`${base}${path}`, {
       credentials: "same-origin",
-      ...options,
+      ...rest,
       headers,
     });
     const raw = await res.text();
@@ -40,12 +65,12 @@ export function createApi(apiBase = "") {
       }
     }
     if (!res.ok) {
-      const fallback =
+      const message =
         (typeof data.error === "string" && data.error) ||
         (raw && raw.trim().slice(0, 240)) ||
         res.statusText ||
-        `request failed (${res.status})`;
-      throw new Error(fallback);
+        "request failed";
+      throw new Error(message);
     }
     return data;
   }

@@ -11,16 +11,16 @@
  * registerPluginComponent — DashboardRenderer Strategy 1 would treat it as React
  * and leave a blank white widget (same pitfall as SyncioDashboard / Chatwoot).
  *
- * Day-to-day path for Max (no SYNCIO_CONNECTIONS_JSON required):
- *   https://govel.dev/plugins/govelSyncio/
- * or attach widget "Syncio Connections" on any dashboard.
+ * Day-to-day path: Open Connections on the Syncio space widget mounts this
+ * entry in the current space. Host navigation stays. Do not send the browser
+ * to /plugins/govelSyncio/.
  * Admin → Plugins → govelSyncio settings is install/env/lifecycle only — not CRUD.
  */
 (function (global) {
   "use strict";
 
   var ASSET_BASE = "/public/plugins/govelSyncio/assets/admin";
-  var ASSET_VERSION = "0.3.2";
+  var ASSET_VERSION = "0.3.3";
   var DEFAULT_API_BASE = "/plugins/govelSyncio";
 
   function resolveRoot(containerId) {
@@ -74,6 +74,15 @@
     document.head.appendChild(link);
   }
 
+  function loadSpa(file) {
+    var q = "?v=" + ASSET_VERSION;
+    var published = ASSET_BASE + "/" + file + q;
+    var viaPlugin = DEFAULT_API_BASE + "/assets/admin/" + file + q;
+    return import(published).catch(function () {
+      return import(viaPlugin);
+    });
+  }
+
   function mountAsync(containerId, props) {
     var root = resolveRoot(containerId);
     if (!root) {
@@ -84,7 +93,7 @@
     ensureAdminCss();
     showMessage(root, "Syncio Connections", "Loading connection editor…", false);
 
-    return import(ASSET_BASE + "/connections.js?v=" + ASSET_VERSION)
+    return loadSpa("connections.js")
       .then(function (mod) {
         var mount = mod && (mod.mount || (mod.default && mod.default.mount));
         if (typeof mount !== "function") {
@@ -112,9 +121,7 @@
           "Plugin assets fehlen unter " +
             ASSET_BASE +
             " oder die Syncio-API ist nicht erreichbar. " +
-            "Open <code>" +
-            DEFAULT_API_BASE +
-            "/</code> after login, or re-activate plugin id <code>govelSyncio</code>. " +
+            "Plugin id <code>govelSyncio</code> neu aktivieren. " +
             (err && err.message ? "(" + err.message + ")" : ""),
           true
         );

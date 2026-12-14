@@ -56,3 +56,30 @@ func TestStoreUpsertAndMapping(t *testing.T) {
 		t.Fatal("mappings should cascade delete")
 	}
 }
+
+func TestStoreUpsertAllowsEmptyDestinations(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "connections.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := store.Upsert(Connection{
+		Name:                 "FFHead",
+		SourceShopID:         "src-ffhead",
+		DestinationShopIDs:   nil,
+		Enabled:              true,
+		InventorySyncEnabled: true,
+		InventoryDirection:   "source_to_dest",
+		MatchByBarcode:       true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.DestinationShopIDs) != 0 {
+		t.Fatalf("destinations=%v", c.DestinationShopIDs)
+	}
+	got, ok := store.Get(c.ID)
+	if !ok || len(got.DestinationShopIDs) != 0 {
+		t.Fatalf("stored destinations=%v ok=%v", got.DestinationShopIDs, ok)
+	}
+}
