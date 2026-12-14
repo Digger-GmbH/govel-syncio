@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.3.2",
+    "version": "0.3.3",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -370,7 +370,7 @@
       {
         "key": "connectionsComponent",
         "name": "Syncio Connections",
-        "description": "Source ↔ destination connection CRUD. Not hosted in Admin → Plugins settings (env/lifecycle only). Prefer /plugins/govelSyncio/ or this dashboard widget.",
+        "description": "Source ↔ destination connection CRUD for the current Syncio space. Open Connections mounts this widget in place. Not a separate /plugins/govelSyncio/ tab, and not Admin → Plugins settings.",
         "type": "widget",
         "mode": "spa",
         "statusFlags": 8,

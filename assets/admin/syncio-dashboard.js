@@ -5,24 +5,8 @@
 import { createApi, el, formatTs } from "./api.js";
 
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
-const CONNECTIONS_URL = "/plugins/govelSyncio/";
 
-/** Leave IntraSPA / dashboard host and open the Connections CRUD SPA. */
-function openConnections(ev) {
-  if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
-  if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-  const target =
-    (typeof window !== "undefined" && (window.top || window)) || null;
-  if (target && target.location) {
-    target.location.assign(CONNECTIONS_URL);
-    return;
-  }
-  if (typeof window !== "undefined") {
-    window.location.href = CONNECTIONS_URL;
-  }
-}
-
-export function mount(root, { apiBase } = {}) {
+export function mount(root, { apiBase, onOpenConnections } = {}) {
   const resolvedBase =
     (apiBase && String(apiBase)) ||
     (typeof window !== "undefined" && window.__GOVEL_SYNCIO_API__) ||
@@ -47,12 +31,31 @@ export function mount(root, { apiBase } = {}) {
     return s ? `${s.name} (${s.shop_domain})` : id || "—";
   }
 
+  function openConnections(ev) {
+    if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+    if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+    if (typeof onOpenConnections === "function") {
+      onOpenConnections(root);
+      return;
+    }
+    if (typeof window !== "undefined" && typeof window.mountSyncioConnections === "function") {
+      window.mountSyncioConnections(root, {
+        apiBase: resolvedBase,
+        onBack: () => {
+          if (typeof window.mountSyncioDashboard === "function") {
+            window.mountSyncioDashboard(root, { apiBase: resolvedBase });
+          }
+        },
+      });
+    }
+  }
+
   function connectionsButton(extraClass) {
     return el("button", {
       type: "button",
       className: "sx-btn sx-btn-primary" + (extraClass ? " " + extraClass : ""),
       text: "Open Connections",
-      title: "Open Syncio Connections at /plugins/govelSyncio/",
+      title: "Manage connections in this space",
       onClick: openConnections,
     });
   }
@@ -153,7 +156,7 @@ export function mount(root, { apiBase } = {}) {
           el("div", { className: "sx-cta-copy" }, [
             el("strong", { text: "Connections" }),
             el("p", {
-              text: "Create and edit source ↔ destination links. Opens /plugins/govelSyncio/ (not Admin → Plugins settings).",
+              text: "Create and edit source ↔ destination links in this space. Admin → Plugins is install and env only.",
             }),
           ]),
           connectionsButton("sx-cta-btn"),

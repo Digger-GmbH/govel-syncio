@@ -21,7 +21,7 @@ const emptyForm = () => ({
 
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
 
-export function mount(root, { apiBase } = {}) {
+export function mount(root, { apiBase, onBack } = {}) {
   const resolvedBase =
     (apiBase && String(apiBase)) ||
     (typeof window !== "undefined" && window.__GOVEL_SYNCIO_API__) ||
@@ -187,6 +187,16 @@ export function mount(root, { apiBase } = {}) {
             el("h1", { text: "Syncio Connections" }),
             el("p", { text: "Source ↔ destinations via govel-shopify shop IDs · inventory/product · order forwarding" }),
           ]),
+          typeof onBack === "function"
+            ? el("button", {
+                type: "button",
+                text: "Back to Syncio",
+                onClick: (ev) => {
+                  if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
+                  onBack();
+                },
+              })
+            : null,
         ]),
         state.error ? el("p", { className: "error", text: state.error }) : null,
         state.notice ? el("p", { className: "notice", text: state.notice }) : null,

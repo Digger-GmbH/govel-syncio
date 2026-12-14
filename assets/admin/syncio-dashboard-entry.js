@@ -15,7 +15,7 @@
   "use strict";
 
   var ASSET_BASE = "/public/plugins/govelSyncio/assets/admin";
-  var ASSET_VERSION = "0.3.2";
+  var ASSET_VERSION = "0.3.3";
 
   function resolveRoot(containerId) {
     if (!containerId) return null;
@@ -68,6 +68,39 @@
     document.head.appendChild(link);
   }
 
+  function openConnectionsWidget(host, props) {
+    var backProps = props || {};
+    function mountConnections() {
+      if (host && host.removeAttribute) host.removeAttribute("data-sx-connections-loading");
+      global.mountSyncioConnections(
+        host,
+        Object.assign({}, backProps, {
+          onBack: function () {
+            global.mountSyncioDashboard(host, backProps);
+          },
+        })
+      );
+    }
+    if (typeof global.mountSyncioConnections === "function") {
+      mountConnections();
+      return;
+    }
+    if (host && host.getAttribute && host.getAttribute("data-sx-connections-loading") === "1") {
+      return;
+    }
+    if (host && host.setAttribute) host.setAttribute("data-sx-connections-loading", "1");
+    var script = document.createElement("script");
+    script.src = ASSET_BASE + "/connections-entry.js?v=" + ASSET_VERSION;
+    script.async = true;
+    script.onload = function () {
+      if (typeof global.mountSyncioConnections === "function") mountConnections();
+    };
+    script.onerror = function () {
+      console.error("connections-entry.js failed to load");
+    };
+    document.head.appendChild(script);
+  }
+
   function mountAsync(containerId, props) {
     var root = resolveRoot(containerId);
     if (!root) {
@@ -93,6 +126,9 @@
           apiBase: resolveApiBase(props),
           componentName: "SyncioDashboard",
         });
+        opts.onOpenConnections = function (host) {
+          openConnectionsWidget(host || root, opts);
+        };
         mount(root, opts);
         root.setAttribute("data-component-initialized", "true");
         root.setAttribute("data-plugin-component", "SyncioDashboard");
