@@ -46,6 +46,12 @@ button.primary { background: var(--accent); border-color: transparent; color: #0
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
 .check { display: inline-flex; align-items: center; gap: .4rem; color: var(--text); }
 .dest-row { display: flex; gap: .5rem; }
+.dest-list { list-style: none; padding: 0; margin: .5rem 0 0; display: grid; gap: .65rem; }
+.dest-list li { display: grid; gap: .35rem; }
+.dest-loc-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.dest-loc-head button { padding: .2rem .55rem; }
+.loc-error { display: grid; gap: .35rem; }
+.hint { color: var(--muted); font-size: .8rem; margin: 0; }
 .chip-list { list-style: none; padding: 0; margin: .4rem 0 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 .chip-list li {
   display: inline-flex; align-items: center; gap: .35rem;

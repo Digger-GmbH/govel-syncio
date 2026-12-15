@@ -77,6 +77,8 @@ export function createApi(apiBase = "") {
 
   return {
     listShops: () => request("/api/shops"),
+    listLocations: (govelShopId) =>
+      request(`/api/locations?govel_shop_id=${encodeURIComponent(govelShopId || "")}`),
     listAttributes: () => request("/api/attributes"),
     listConnections: () => request("/api/connections"),
     getDashboard: () => request("/api/dashboard"),

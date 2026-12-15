@@ -443,6 +443,99 @@ func (c *ShopifyClient) ListShops(ctx context.Context) ([]ShopifyShop, error) {
 	return payload.Shops, nil
 }
 
+// ShopifyLocation is one location from govel-shopify GET /api/locations.
+// ID is the Shopify location id as a decimal string so the browser does not
+// round it. Name, Active, and Primary come from the connector response.
+type ShopifyLocation struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Active  bool   `json:"active"`
+	Primary bool   `json:"primary"`
+}
+
+// ListLocations reads locations for one shop already stored on govel-shopify.
+// It calls GET /api/locations?govel_shop_id= and does not use a Shopify token.
+func (c *ShopifyClient) ListLocations(ctx context.Context, govelShopID string) ([]ShopifyLocation, error) {
+	govelShopID = strings.TrimSpace(govelShopID)
+	if govelShopID == "" {
+		return nil, fmt.Errorf("govel_shop_id required")
+	}
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	var payload struct {
+		Locations []json.RawMessage `json:"locations"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/locations", q, nil, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]ShopifyLocation, 0, len(payload.Locations))
+	for _, raw := range payload.Locations {
+		loc, ok := decodeShopifyLocation(raw)
+		if !ok {
+			continue
+		}
+		out = append(out, loc)
+	}
+	return out, nil
+}
+
+// decodeShopifyLocation reads the connector's Go default field names (ID, Name)
+// and the same names in lower case. A missing or non-positive id is skipped.
+func decodeShopifyLocation(raw json.RawMessage) (ShopifyLocation, bool) {
+	var body struct {
+		ID           json.Number `json:"ID"`
+		IDLower      json.Number `json:"id"`
+		Name         string      `json:"Name"`
+		NameLower    string      `json:"name"`
+		Active       *bool       `json:"Active"`
+		ActiveLower  *bool       `json:"active"`
+		Primary      *bool       `json:"Primary"`
+		PrimaryLower *bool       `json:"primary"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return ShopifyLocation{}, false
+	}
+	id, ok := positiveLocationID(body.ID)
+	if !ok {
+		id, ok = positiveLocationID(body.IDLower)
+	}
+	if !ok {
+		return ShopifyLocation{}, false
+	}
+	name := body.Name
+	if name == "" {
+		name = body.NameLower
+	}
+	return ShopifyLocation{
+		ID:      id,
+		Name:    name,
+		Active:  boolPtr(body.Active, body.ActiveLower, true),
+		Primary: boolPtr(body.Primary, body.PrimaryLower, false),
+	}, true
+}
+
+func positiveLocationID(n json.Number) (string, bool) {
+	s := strings.TrimSpace(n.String())
+	if s == "" {
+		return "", false
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v <= 0 {
+		return "", false
+	}
+	return strconv.FormatInt(v, 10), true
+}
+
+func boolPtr(primary, fallback *bool, def bool) bool {
+	if primary != nil {
+		return *primary
+	}
+	if fallback != nil {
+		return *fallback
+	}
+	return def
+}
+
 func (c *ShopifyClient) ListProducts(ctx context.Context, govelShopID string, limit int) ([]ShopifyProduct, error) {
 	products, _, err := c.listProductsPage(ctx, govelShopID, limit, "")
 	return products, err

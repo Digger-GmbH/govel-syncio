@@ -9,6 +9,49 @@ import (
 	"testing"
 )
 
+func TestListLocationsReadsConnector(t *testing.T) {
+	var gotMethod, gotPath, gotShop string
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		gotMethod, gotPath = r.Method, r.URL.Path
+		gotShop = r.URL.Query().Get("govel_shop_id")
+		w.Header().Set("Content-Type", "application/json")
+		// 2^53+1 must survive as digits. LocationView encodes PascalCase.
+		_, _ = w.Write([]byte(`{"locations":[` +
+			`{"GovelShopID":"shop-1","ShopDomain":"ffhead.myshopify.com","ID":9007199254740993,"Name":"Lager","Active":true,"Primary":true},` +
+			`{"id":42,"name":"Studio","active":false,"primary":false},` +
+			`{"ID":0,"Name":"skip"},` +
+			`{"Name":"no-id"}` +
+			`]}`))
+	}))
+	defer srv.Close()
+
+	c := NewShopifyClient(srv.URL)
+	if _, err := c.ListLocations(context.Background(), "  "); err == nil {
+		t.Fatal("expected govel_shop_id to be required")
+	}
+	if calls != 0 {
+		t.Fatalf("empty shop id called the connector %d times", calls)
+	}
+	locs, err := c.ListLocations(context.Background(), "shop-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/api/locations" || gotShop != "shop-1" {
+		t.Fatalf("got %s %s shop=%s", gotMethod, gotPath, gotShop)
+	}
+	if len(locs) != 2 {
+		t.Fatalf("locs=%+v", locs)
+	}
+	if locs[0].ID != "9007199254740993" || locs[0].Name != "Lager" || !locs[0].Active || !locs[0].Primary {
+		t.Fatalf("first=%+v", locs[0])
+	}
+	if locs[1].ID != "42" || locs[1].Name != "Studio" || locs[1].Active || locs[1].Primary {
+		t.Fatalf("second=%+v", locs[1])
+	}
+}
+
 func TestSetInventoryQuantityPostsBody(t *testing.T) {
 	var gotMethod, gotPath string
 	var gotBody map[string]any
