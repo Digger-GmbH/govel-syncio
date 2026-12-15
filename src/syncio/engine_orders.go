@@ -224,11 +224,30 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				res.Actions = append(res.Actions, action)
 				continue
 			}
+			destCfg := destinationSettings(conn, destID)
+			if reason := forwardHoldReason(e.now(), o, destCfg); reason != "" {
+				action.Action = "skip"
+				action.Reason = reason
+				res.Skipped++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
 			if existing, ok := e.Store.FindOrderMapping(conn.ID, destID, destOrderID); ok && existing.SourceOrderID != "" {
 				action.Action = "skip"
 				action.Reason = "already forwarded"
 				action.SourceOrderID = existing.SourceOrderID
 				action.SourceOrderName = existing.SourceOrderName
+				if !existing.DestInProgress && !dryRun {
+					if err := e.Shopify.MarkOrderInProgress(ctx, destID, o.ID); err != nil {
+						action.Reason = "already forwarded; destination fulfillment status was not set: " + err.Error()
+					} else if _, err := e.Store.UpsertOrderMapping(existingInProgress(existing)); err != nil {
+						action.Action = "blocked"
+						action.Reason = "destination in progress but mapping save failed: " + err.Error()
+						res.Blocked++
+						res.Actions = append(res.Actions, action)
+						continue
+					}
+				}
 				res.Skipped++
 				res.Actions = append(res.Actions, action)
 				continue
@@ -246,10 +265,12 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 					srcID := strconv.FormatInt(found.ID, 10)
 					action.SourceOrderID = srcID
 					action.SourceOrderName = found.Name
+					inProgress := e.markDestInProgress(ctx, destID, o.ID, &action)
 					if _, err := e.Store.UpsertOrderMapping(OrderMapping{
 						ConnectionID: conn.ID, DestinationShopID: destID,
 						DestOrderID: destOrderID, DestOrderName: o.Name,
 						SourceOrderID: srcID, SourceOrderName: found.Name,
+						DestInProgress: inProgress,
 					}); err != nil {
 						action.Action = "blocked"
 						action.Reason = "found source order " + srcID + " but mapping save failed: " + err.Error()
@@ -383,10 +404,12 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			srcID := strconv.FormatInt(created.ID, 10)
 			action.SourceOrderID = srcID
 			action.SourceOrderName = created.Name
+			inProgress := e.markDestInProgress(ctx, destID, o.ID, &action)
 			if _, err := e.Store.UpsertOrderMapping(OrderMapping{
 				ConnectionID: conn.ID, DestinationShopID: destID,
 				DestOrderID: destOrderID, DestOrderName: o.Name,
 				SourceOrderID: srcID, SourceOrderName: created.Name,
+				DestInProgress: inProgress,
 			}); err != nil {
 				action.Action = "blocked"
 				action.Reason = "created source order but mapping save failed: " + err.Error()
@@ -399,6 +422,29 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		}
 	}
 	return res, nil
+}
+
+func existingInProgress(m OrderMapping) OrderMapping {
+	m.DestInProgress = true
+	return m
+}
+
+// markDestInProgress sets the destination order to in progress after the source order exists.
+// The source order is left unfulfilled. A failure is recorded and does not drop the forward.
+func (e *Engine) markDestInProgress(ctx context.Context, destShopID string, destOrderID int64, action *OrderForwardAction) bool {
+	if e == nil || e.Shopify == nil || destOrderID == 0 {
+		return false
+	}
+	if err := e.Shopify.MarkOrderInProgress(ctx, destShopID, destOrderID); err != nil {
+		note := "destination fulfillment status was not set: " + err.Error()
+		if action.Reason != "" {
+			action.Reason += "; " + note
+		} else {
+			action.Reason = note
+		}
+		return false
+	}
+	return true
 }
 
 // SyncFulfillments copies source tracking/fulfillment status onto mapped destination orders.

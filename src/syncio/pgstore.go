@@ -60,6 +60,10 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			connection_id uuid NOT NULL REFERENCES govel_syncio_connection(id) ON DELETE CASCADE,
 			destination_shop_id uuid NOT NULL,
 			enabled boolean NOT NULL DEFAULT true,
+			forward_delay_minutes integer NOT NULL DEFAULT 0,
+			transfer_window_start text,
+			transfer_window_end text,
+			transfer_window_tz text,
 			created_at timestamptz NOT NULL DEFAULT now()
 		)`,
 		`CREATE TABLE IF NOT EXISTS govel_syncio_attribute_toggle (
@@ -107,6 +111,7 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			source_order_name text,
 			last_tracking_number text,
 			last_fulfillment_sync timestamptz,
+			dest_in_progress boolean NOT NULL DEFAULT false,
 			created_at timestamptz NOT NULL DEFAULT now(),
 			updated_at timestamptz NOT NULL DEFAULT now()
 		)`,
@@ -118,6 +123,11 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			dest_location_id text NOT NULL
 		)`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS match_by_sku boolean NOT NULL DEFAULT true`,
+		`ALTER TABLE govel_syncio_connection_destination ADD COLUMN IF NOT EXISTS forward_delay_minutes integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE govel_syncio_connection_destination ADD COLUMN IF NOT EXISTS transfer_window_start text`,
+		`ALTER TABLE govel_syncio_connection_destination ADD COLUMN IF NOT EXISTS transfer_window_end text`,
+		`ALTER TABLE govel_syncio_connection_destination ADD COLUMN IF NOT EXISTS transfer_window_tz text`,
+		`ALTER TABLE govel_syncio_order_mapping ADD COLUMN IF NOT EXISTS dest_in_progress boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS order_forwarding_enabled boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS conflict_policy text NOT NULL DEFAULT 'newest'`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS warehouse_shop_id text`,
@@ -263,11 +273,25 @@ func (s *Store) savePostgres() error {
 		); err != nil {
 			return fmt.Errorf("insert connection: %w", err)
 		}
-		for _, dest := range c.DestinationShopIDs {
+		dests := c.Destinations
+		if len(dests) == 0 {
+			for _, id := range c.DestinationShopIDs {
+				dests = append(dests, Destination{ShopID: id})
+			}
+		}
+		for _, dest := range dests {
+			if dest.ShopID == "" {
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO govel_syncio_connection_destination (id, connection_id, destination_shop_id, enabled, created_at)
-				VALUES ($1,$2,$3,true,$4)`,
-				newID(), c.ID, dest, c.UpdatedAt.UTC(),
+				INSERT INTO govel_syncio_connection_destination (
+					id, connection_id, destination_shop_id, enabled,
+					forward_delay_minutes, transfer_window_start, transfer_window_end, transfer_window_tz,
+					created_at
+				) VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8)`,
+				newID(), c.ID, dest.ShopID, dest.ForwardDelayMinutes,
+				nullString(dest.TransferWindowStart), nullString(dest.TransferWindowEnd), nullString(dest.TransferWindowTZ),
+				c.UpdatedAt.UTC(),
 			); err != nil {
 				return fmt.Errorf("insert destination: %w", err)
 			}
@@ -335,11 +359,11 @@ func (s *Store) savePostgres() error {
 			INSERT INTO govel_syncio_order_mapping (
 				id, connection_id, destination_shop_id, dest_order_id, dest_order_name,
 				source_order_id, source_order_name, last_tracking_number, last_fulfillment_sync,
-				created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+				dest_in_progress, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 			id, m.ConnectionID, m.DestinationShopID, m.DestOrderID, nullString(m.DestOrderName),
 			nullString(m.SourceOrderID), nullString(m.SourceOrderName), nullString(m.LastTrackingNumber), nullTime(m.LastFulfillmentSync),
-			m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
+			m.DestInProgress, m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
 		); err != nil {
 			return fmt.Errorf("insert order mapping: %w", err)
 		}
@@ -406,14 +430,18 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 	}
 
 	drows, err := s.db.QueryContext(ctx, `
-		SELECT connection_id, destination_shop_id, enabled FROM govel_syncio_connection_destination`)
+		SELECT connection_id, destination_shop_id, enabled,
+			forward_delay_minutes, transfer_window_start, transfer_window_end, transfer_window_tz
+		FROM govel_syncio_connection_destination`)
 	if err != nil {
 		return err
 	}
 	for drows.Next() {
 		var connID, destID string
 		var enabled bool
-		if err := drows.Scan(&connID, &destID, &enabled); err != nil {
+		var delay int
+		var start, end, tz sql.NullString
+		if err := drows.Scan(&connID, &destID, &enabled, &delay, &start, &end, &tz); err != nil {
 			drows.Close()
 			return err
 		}
@@ -422,6 +450,10 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 		}
 		if c := byID[connID]; c != nil {
 			c.DestinationShopIDs = append(c.DestinationShopIDs, destID)
+			c.Destinations = append(c.Destinations, Destination{
+				ShopID: destID, ForwardDelayMinutes: delay,
+				TransferWindowStart: start.String, TransferWindowEnd: end.String, TransferWindowTZ: tz.String,
+			})
 		}
 	}
 	if err := drows.Err(); err != nil {
@@ -535,7 +567,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 	orows, err := s.db.QueryContext(ctx, `
 		SELECT id, connection_id, destination_shop_id, dest_order_id, dest_order_name,
 			source_order_id, source_order_name, last_tracking_number, last_fulfillment_sync,
-			created_at, updated_at
+			dest_in_progress, created_at, updated_at
 		FROM govel_syncio_order_mapping`)
 	if err != nil {
 		return err
@@ -546,7 +578,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 		var ful sql.NullTime
 		if err := orows.Scan(
 			&m.ID, &m.ConnectionID, &m.DestinationShopID, &m.DestOrderID, &destName,
-			&srcID, &srcName, &track, &ful, &m.CreatedAt, &m.UpdatedAt,
+			&srcID, &srcName, &track, &ful, &m.DestInProgress, &m.CreatedAt, &m.UpdatedAt,
 		); err != nil {
 			orows.Close()
 			return err

@@ -254,6 +254,10 @@ type ShopifyOrder struct {
 	Currency            string            `json:"Currency"`
 	Note                string            `json:"Note"`
 	Tags                string            `json:"Tags"`
+	CreatedAt           string            `json:"CreatedAt"`
+	ProcessedAt         string            `json:"ProcessedAt"`
+	CancelledAt         string            `json:"CancelledAt"`
+	CancelReason        string            `json:"CancelReason"`
 	LineItems           []ShopifyLineItem `json:"LineItems"`
 	ShippingAddress     *ShopifyAddress   `json:"ShippingAddress"`
 	BillingAddress      *ShopifyAddress   `json:"BillingAddress"`
@@ -925,6 +929,17 @@ func (c *ShopifyClient) ListFulfillments(ctx context.Context, govelShopID string
 		return nil, err
 	}
 	return payload.Fulfillments, nil
+}
+
+// MarkOrderInProgress asks govel-shopify to move the destination order's fulfillment
+// orders to in progress ("In Bearbeitung"). It does not fulfill the source order.
+func (c *ShopifyClient) MarkOrderInProgress(ctx context.Context, govelShopID string, orderID int64) error {
+	body := map[string]any{
+		"govel_shop_id":      govelShopID,
+		"fulfillment_status": "in_progress",
+	}
+	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/in-progress"
+	return c.doJSON(ctx, http.MethodPost, path, nil, body, nil)
 }
 
 // CreateFulfillment calls POST /api/orders/{id}/fulfillments (orders.fulfillment_write).

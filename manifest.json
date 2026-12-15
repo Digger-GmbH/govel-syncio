@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.3.6",
+    "version": "0.3.7",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -147,6 +147,10 @@
             },
             { "name": "destination_shop_id", "type": "uuid", "nullable": false },
             { "name": "enabled", "type": "bool", "nullable": false, "default": "true" },
+            { "name": "forward_delay_minutes", "type": "integer", "nullable": false, "default": "0", "description": "Minutes to wait after the destination order is paid before forwarding it. 0 forwards on the next pass. A cancel during the wait is not forwarded." },
+            { "name": "transfer_window_start", "type": "text", "nullable": true, "description": "Warehouse-local HH:MM. With transfer_window_end, orders forward only inside the window. Empty with the end means no window." },
+            { "name": "transfer_window_end", "type": "text", "nullable": true, "description": "Warehouse-local HH:MM inclusive end. Overnight when start is later than end." },
+            { "name": "transfer_window_tz", "type": "text", "nullable": true, "description": "IANA timezone for the transfer window. Europe/Berlin when a window is set and this is empty." },
             { "name": "created_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" }
           ],
           "primaryKey": { "columns": ["id"], "name": "govel_syncio_connection_destination__id__pk" },
@@ -282,6 +286,7 @@
             { "name": "source_order_name", "type": "text", "nullable": true },
             { "name": "last_tracking_number", "type": "text", "nullable": true },
             { "name": "last_fulfillment_sync", "type": "timestamp with time zone", "nullable": true },
+            { "name": "dest_in_progress", "type": "bool", "nullable": false, "default": "false", "description": "Destination fulfillment status was set to in progress after this order was forwarded." },
             { "name": "created_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" },
             { "name": "updated_at", "type": "timestamp with time zone", "nullable": false, "default": "now()" }
           ],
@@ -363,7 +368,7 @@
           "entryFunction": "mountSyncioDashboard",
           "assets": {
             "basePath": "assets/admin",
-            "js": ["syncio-dashboard-entry.js?v=0.3.6", "syncio-dashboard.js", "api.js"],
+            "js": ["syncio-dashboard-entry.js?v=0.3.7", "syncio-dashboard.js", "api.js"],
             "css": ["govel-syncio-admin.css"]
           }
         }
@@ -381,7 +386,7 @@
           "entryFunction": "mountSyncioConnections",
           "assets": {
             "basePath": "assets/admin",
-            "js": ["connections-entry.js?v=0.3.6", "connections.js", "api.js"],
+            "js": ["connections-entry.js?v=0.3.7", "connections.js", "api.js"],
             "css": ["govel-syncio-admin.css"]
           }
         }

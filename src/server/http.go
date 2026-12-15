@@ -86,6 +86,7 @@ func connJSON(c syncio.Connection) map[string]any {
 		"name":                     c.Name,
 		"source_shop_id":           c.SourceShopID,
 		"destination_shop_ids":     c.DestinationShopIDs,
+		"destinations":             c.Destinations,
 		"enabled":                  c.Enabled,
 		"inventory_sync_enabled":   c.InventorySyncEnabled,
 		"product_sync_enabled":     c.ProductSyncEnabled,
@@ -227,8 +228,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.6";
-const LOCAL = "/assets/admin/connections.js?v=0.3.6";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.7";
+const LOCAL = "/assets/admin/connections.js?v=0.3.7";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {

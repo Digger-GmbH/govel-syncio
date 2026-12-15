@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.6";
+import { createApi, el } from "./api.js?v=0.3.7";
 
 const emptyForm = () => ({
   name: "",
@@ -12,6 +12,7 @@ const emptyForm = () => ({
   conflict_policy: "newest",
   source_location_id: "",
   dest_locations: {},
+  dest_forward: {},
   warehouse_shop_id: "",
   warehouse_location_id: "",
   match_by_sku: true,
@@ -97,6 +98,7 @@ export function mount(root, { apiBase, onBack } = {}) {
       const {
         source_location_id: sourceLocationId,
         dest_locations: destLocations,
+        dest_forward: destForwardMap,
         ...rest
       } = state.form;
       if (!rest.match_by_sku && !rest.match_by_barcode) {
@@ -105,9 +107,34 @@ export function mount(root, { apiBase, onBack } = {}) {
         return;
       }
       const destinationShopIds = (rest.destination_shop_ids || []).filter(Boolean);
+      const destinations = [];
+      for (const id of destinationShopIds) {
+        const row = (destForwardMap && destForwardMap[id]) || {};
+        const delay = row.delay === "" || row.delay == null ? 0 : Number(row.delay);
+        if (!Number.isInteger(delay) || delay < 0) {
+          state.error = "Minutes after paid must be a whole number, 0 or more";
+          render();
+          return;
+        }
+        const start = String(row.start || "").trim();
+        const end = String(row.end || "").trim();
+        if ((start === "") !== (end === "")) {
+          state.error = "Set both transfer window times, or leave both empty";
+          render();
+          return;
+        }
+        destinations.push({
+          shop_id: id,
+          forward_delay_minutes: delay,
+          transfer_window_start: start,
+          transfer_window_end: end,
+          transfer_window_tz: start ? String(row.tz || "Europe/Berlin").trim() : "",
+        });
+      }
       const body = {
         ...rest,
         destination_shop_ids: destinationShopIds,
+        destinations,
         location_links: locationLinksForSave(destinationShopIds, sourceLocationId, destLocations),
       };
       if (state.selectedId) body.id = state.selectedId;
@@ -136,6 +163,16 @@ export function mount(root, { apiBase, onBack } = {}) {
       if (link.source_location_id) sources.push(link.source_location_id);
     }
     const uniqueSources = [...new Set(sources)];
+    const destForward = {};
+    for (const d of c.destinations || []) {
+      if (!d || !d.shop_id) continue;
+      destForward[d.shop_id] = {
+        delay: d.forward_delay_minutes || 0,
+        start: d.transfer_window_start || "",
+        end: d.transfer_window_end || "",
+        tz: d.transfer_window_tz || "Europe/Berlin",
+      };
+    }
     state.form = {
       name: c.name,
       source_shop_id: c.source_shop_id,
@@ -148,6 +185,7 @@ export function mount(root, { apiBase, onBack } = {}) {
       conflict_policy: c.conflict_policy || "newest",
       source_location_id: uniqueSources.length === 1 ? uniqueSources[0] : "",
       dest_locations: destLocations,
+      dest_forward: destForward,
       warehouse_shop_id: c.warehouse_shop_id || "",
       warehouse_location_id: c.warehouse_location_id || "",
       match_by_sku: !!c.match_by_sku,
@@ -418,6 +456,10 @@ export function mount(root, { apiBase, onBack } = {}) {
                       ...(state.form.dest_locations || {}),
                       [id]: { source: state.form.source_location_id || "", dest: "" },
                     };
+                    state.form.dest_forward = {
+                      ...(state.form.dest_forward || {}),
+                      [id]: { delay: 0, start: "", end: "", tz: "Europe/Berlin" },
+                    };
                     state.destDraft = "";
                     render();
                   }
@@ -436,6 +478,9 @@ export function mount(root, { apiBase, onBack } = {}) {
                       const next = { ...(state.form.dest_locations || {}) };
                       delete next[id];
                       state.form.dest_locations = next;
+                      const forward = { ...(state.form.dest_forward || {}) };
+                      delete forward[id];
+                      state.form.dest_forward = forward;
                       render();
                     },
                   }),
@@ -454,6 +499,43 @@ export function mount(root, { apiBase, onBack } = {}) {
                     };
                   },
                 ),
+                el("label", { text: "Minutes after paid" }),
+                el("input", {
+                  type: "number",
+                  min: "0",
+                  step: "1",
+                  value: String(((state.form.dest_forward || {})[id] || {}).delay || 0),
+                  onInput: (e) => {
+                    const row = (state.form.dest_forward || {})[id] || { delay: 0, start: "", end: "", tz: "Europe/Berlin" };
+                    state.form.dest_forward = { ...(state.form.dest_forward || {}), [id]: { ...row, delay: e.target.value } };
+                  },
+                }),
+                el("label", { text: "Transfer window start" }),
+                el("input", {
+                  type: "time",
+                  value: ((state.form.dest_forward || {})[id] || {}).start || "",
+                  onInput: (e) => {
+                    const row = (state.form.dest_forward || {})[id] || { delay: 0, start: "", end: "", tz: "Europe/Berlin" };
+                    state.form.dest_forward = { ...(state.form.dest_forward || {}), [id]: { ...row, start: e.target.value } };
+                  },
+                }),
+                el("label", { text: "Transfer window end" }),
+                el("input", {
+                  type: "time",
+                  value: ((state.form.dest_forward || {})[id] || {}).end || "",
+                  onInput: (e) => {
+                    const row = (state.form.dest_forward || {})[id] || { delay: 0, start: "", end: "", tz: "Europe/Berlin" };
+                    state.form.dest_forward = { ...(state.form.dest_forward || {}), [id]: { ...row, end: e.target.value } };
+                  },
+                }),
+                el("label", { text: "Transfer window timezone" }),
+                el("input", {
+                  value: ((state.form.dest_forward || {})[id] || {}).tz || "Europe/Berlin",
+                  onInput: (e) => {
+                    const row = (state.form.dest_forward || {})[id] || { delay: 0, start: "", end: "", tz: "Europe/Berlin" };
+                    state.form.dest_forward = { ...(state.form.dest_forward || {}), [id]: { ...row, tz: e.target.value } };
+                  },
+                }),
               ])
             )),
           ]),
