@@ -28,15 +28,16 @@ func newID() string {
 
 // Connection is a Syncio multi-shop sync link (source ↔ destinations).
 type Connection struct {
-	ID                     string   `json:"id"`
-	Name                   string   `json:"name"`
-	SourceShopID           string   `json:"source_shop_id"`
-	DestinationShopIDs     []string `json:"destination_shop_ids"`
-	Enabled                bool     `json:"enabled"`
-	InventorySyncEnabled   bool     `json:"inventory_sync_enabled"`
-	ProductSyncEnabled     bool     `json:"product_sync_enabled"`
-	OrderForwardingEnabled bool     `json:"order_forwarding_enabled"`
-	InventoryDirection     string   `json:"inventory_direction"` // source_to_dest | dest_to_source | two_way
+	ID                     string        `json:"id"`
+	Name                   string        `json:"name"`
+	SourceShopID           string        `json:"source_shop_id"`
+	DestinationShopIDs     []string      `json:"destination_shop_ids"`
+	Enabled                bool          `json:"enabled"`
+	InventorySyncEnabled   bool          `json:"inventory_sync_enabled"`
+	ProductSyncEnabled     bool          `json:"product_sync_enabled"`
+	OrderForwardingEnabled bool          `json:"order_forwarding_enabled"`
+	Destinations           []Destination `json:"destinations,omitempty"`
+	InventoryDirection     string        `json:"inventory_direction"` // source_to_dest | dest_to_source | two_way
 	// ConflictPolicy applies when InventoryDirection is two_way and quantities differ.
 	// source_wins | dest_wins | newest. Default newest (manifest column default).
 	ConflictPolicy string         `json:"conflict_policy,omitempty"`
@@ -57,6 +58,18 @@ type Connection struct {
 	AttributeToggles      map[string]bool `json:"attribute_toggles"`
 	CreatedAt             time.Time       `json:"created_at"`
 	UpdatedAt             time.Time       `json:"updated_at"`
+}
+
+// Destination is one destination shop and its own order-forward rules.
+// ForwardDelayMinutes is how long to wait after the order is paid. 0 forwards on the next pass.
+// TransferWindowStart and TransferWindowEnd are warehouse local times, HH:MM.
+// Both empty means no window. A set window forwards only inside it, including overnight windows.
+type Destination struct {
+	ShopID              string `json:"shop_id"`
+	ForwardDelayMinutes int    `json:"forward_delay_minutes"`
+	TransferWindowStart string `json:"transfer_window_start,omitempty"`
+	TransferWindowEnd   string `json:"transfer_window_end,omitempty"`
+	TransferWindowTZ    string `json:"transfer_window_tz,omitempty"`
 }
 
 // LocationLink maps one source Shopify location onto one destination location.
@@ -111,8 +124,10 @@ type OrderMapping struct {
 	SourceOrderName     string     `json:"source_order_name,omitempty"`
 	LastTrackingNumber  string     `json:"last_tracking_number,omitempty"`
 	LastFulfillmentSync *time.Time `json:"last_fulfillment_sync,omitempty"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
+	// DestInProgress is set after the destination order's fulfillment status is in progress.
+	DestInProgress bool      `json:"dest_in_progress,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 type storeFile struct {
@@ -256,7 +271,7 @@ func normalizeConnection(c Connection, isCreate bool) (Connection, error) {
 	if c.DestinationShopIDs == nil {
 		c.DestinationShopIDs = []string{}
 	}
-	return c, nil
+	return normalizeDestinations(c)
 }
 
 func (s *Store) Upsert(in Connection) (Connection, error) {

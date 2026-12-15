@@ -12,9 +12,18 @@ import (
 type Engine struct {
 	Store   *Store
 	Shopify *ShopifyClient
+	// Now overrides the clock for order-forward delay and transfer windows. Nil uses time.Now.
+	Now func() time.Time
 	// SyncDisabled is set when there is no Postgres and the JSON store was not
 	// explicitly enabled. Job entry points return this error and do not call Shopify.
 	SyncDisabled string
+}
+
+func (e *Engine) now() time.Time {
+	if e != nil && e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
 }
 
 type variantRef struct {

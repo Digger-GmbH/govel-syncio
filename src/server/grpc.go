@@ -91,6 +91,7 @@ func (s *GRPCServer) UpsertConnection(ctx context.Context, req *proto.UpsertConn
 	if prev, ok := s.Store.Get(in.ID); ok && in.ID != "" {
 		in.WarehouseShopID = prev.WarehouseShopID
 		in.WarehouseLocationID = prev.WarehouseLocationID
+		in.Destinations = prev.Destinations
 		in.MatchBySKU = prev.MatchBySKU
 		if req.MatchByBarcode == nil {
 			in.MatchByBarcode = prev.MatchByBarcode
