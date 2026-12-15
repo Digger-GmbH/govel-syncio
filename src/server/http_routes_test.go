@@ -66,6 +66,55 @@ func TestStaticAssetsBothPrefixes(t *testing.T) {
 	}
 }
 
+func TestLocationsRequireShopAndProxyConnector(t *testing.T) {
+	var calls int
+	var gotShop string
+	shopifySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/locations" {
+			http.NotFound(w, r)
+			return
+		}
+		gotShop = r.URL.Query().Get("govel_shop_id")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"locations":[{"ID":15,"Name":"Lager","Active":true,"Primary":true}]}`))
+	}))
+	defer shopifySrv.Close()
+
+	store := syncio.NewDegradedStore()
+	engine := &syncio.Engine{Store: store, SyncDisabled: syncio.ErrDatabaseNotConfigured.Error()}
+	h := NewHTTPServer(store, engine, syncio.NewShopifyClient(shopifySrv.URL), "")
+
+	missing := httptest.NewRequest(http.MethodGet, "/api/locations", nil)
+	missingRec := httptest.NewRecorder()
+	h.ServeHTTP(missingRec, missing)
+	if missingRec.Code != http.StatusBadRequest {
+		t.Fatalf("missing shop status %d %s", missingRec.Code, missingRec.Body.String())
+	}
+	if calls != 0 {
+		t.Fatal("missing shop id called the connector")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/plugins/govelSyncio/api/locations?govel_shop_id=shop-ffhead", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if gotShop != "shop-ffhead" || calls != 1 {
+		t.Fatalf("connector calls=%d shop=%s", calls, gotShop)
+	}
+	var body struct {
+		Locations []syncio.ShopifyLocation `json:"locations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Locations) != 1 || body.Locations[0].ID != "15" || body.Locations[0].Name != "Lager" {
+		t.Fatalf("body=%s", rec.Body.String())
+	}
+}
+
 func TestHealth200WithoutDatabase(t *testing.T) {
 	h := degradedServer(t)
 	for _, path := range []string{"/api/health", "/plugins/govelSyncio/api/health"} {

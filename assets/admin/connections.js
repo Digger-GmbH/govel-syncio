@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.4";
+import { createApi, el } from "./api.js?v=0.3.5";
 
 const emptyForm = () => ({
   name: "",
@@ -11,13 +11,33 @@ const emptyForm = () => ({
   inventory_direction: "two_way",
   conflict_policy: "newest",
   source_location_id: "",
-  dest_location_id: "",
+  dest_locations: {},
   warehouse_shop_id: "",
   warehouse_location_id: "",
   match_by_barcode: true,
   create_missing_products: false,
   attribute_toggles: {},
 });
+
+// locationLinksForSave keeps each destination's own Shopify location.
+// A destination with no selected location is left out. It does not receive another shop's id.
+export function locationLinksForSave(destinationShopIds, sourceLocationId, destLocations) {
+  const links = [];
+  const shared = String(sourceLocationId || "").trim();
+  for (const id of destinationShopIds || []) {
+    if (!id) continue;
+    const row = (destLocations && destLocations[id]) || {};
+    const src = String(row.source || "").trim() || shared;
+    const dst = String(row.dest || "").trim();
+    if (!src || !dst) continue;
+    links.push({
+      destination_shop_id: id,
+      source_location_id: src,
+      dest_location_id: dst,
+    });
+  }
+  return links;
+}
 
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
 
@@ -31,6 +51,7 @@ export function mount(root, { apiBase, onBack } = {}) {
     shops: [],
     connections: [],
     attributes: [],
+    locationsByShop: {},
     error: "",
     notice: "",
     form: emptyForm(),
@@ -72,19 +93,17 @@ export function mount(root, { apiBase, onBack } = {}) {
     state.error = "";
     state.notice = "";
     try {
+      const {
+        source_location_id: sourceLocationId,
+        dest_locations: destLocations,
+        ...rest
+      } = state.form;
+      const destinationShopIds = (rest.destination_shop_ids || []).filter(Boolean);
       const body = {
-        ...state.form,
-        destination_shop_ids: state.form.destination_shop_ids.filter(Boolean),
+        ...rest,
+        destination_shop_ids: destinationShopIds,
+        location_links: locationLinksForSave(destinationShopIds, sourceLocationId, destLocations),
       };
-      const srcLoc = (state.form.source_location_id || "").trim();
-      const dstLoc = (state.form.dest_location_id || "").trim();
-      if (srcLoc && dstLoc) {
-        body.location_links = body.destination_shop_ids.map((id) => ({
-          destination_shop_id: id,
-          source_location_id: srcLoc,
-          dest_location_id: dstLoc,
-        }));
-      }
       if (state.selectedId) body.id = state.selectedId;
       await api.upsertConnection(body);
       state.form = emptyForm();
@@ -100,6 +119,17 @@ export function mount(root, { apiBase, onBack } = {}) {
 
   function edit(c) {
     state.selectedId = c.id;
+    const destLocations = {};
+    const sources = [];
+    for (const link of c.location_links || []) {
+      if (!link || !link.destination_shop_id) continue;
+      destLocations[link.destination_shop_id] = {
+        source: link.source_location_id || "",
+        dest: link.dest_location_id || "",
+      };
+      if (link.source_location_id) sources.push(link.source_location_id);
+    }
+    const uniqueSources = [...new Set(sources)];
     state.form = {
       name: c.name,
       source_shop_id: c.source_shop_id,
@@ -110,8 +140,8 @@ export function mount(root, { apiBase, onBack } = {}) {
       order_forwarding_enabled: !!c.order_forwarding_enabled,
       inventory_direction: c.inventory_direction || "two_way",
       conflict_policy: c.conflict_policy || "newest",
-      source_location_id: (c.location_links && c.location_links[0] && c.location_links[0].source_location_id) || "",
-      dest_location_id: (c.location_links && c.location_links[0] && c.location_links[0].dest_location_id) || "",
+      source_location_id: uniqueSources.length === 1 ? uniqueSources[0] : "",
+      dest_locations: destLocations,
       warehouse_shop_id: c.warehouse_shop_id || "",
       warehouse_location_id: c.warehouse_location_id || "",
       match_by_barcode: !!c.match_by_barcode,
@@ -178,7 +208,132 @@ export function mount(root, { apiBase, onBack } = {}) {
     });
   }
 
+  function setSourceLocation(value) {
+    state.form.source_location_id = value;
+    const next = { ...(state.form.dest_locations || {}) };
+    for (const id of state.form.destination_shop_ids || []) {
+      const row = next[id] || { source: "", dest: "" };
+      next[id] = { ...row, source: value };
+    }
+    state.form.dest_locations = next;
+  }
+
+  function displayedSourceLocation() {
+    const ids = state.form.destination_shop_ids || [];
+    if (!ids.length) return state.form.source_location_id || "";
+    const vals = ids.map((id) => ((state.form.dest_locations || {})[id] || {}).source || "");
+    const uniq = [...new Set(vals)];
+    return uniq.length === 1 ? uniq[0] : "";
+  }
+
+  function sourceChoicesDiffer() {
+    const ids = state.form.destination_shop_ids || [];
+    if (ids.length < 2) return false;
+    const vals = ids.map((id) => ((state.form.dest_locations || {})[id] || {}).source || "");
+    return new Set(vals).size > 1;
+  }
+
+  function ensureLocationLists() {
+    const ids = [state.form.source_shop_id, ...(state.form.destination_shop_ids || [])].filter(Boolean);
+    for (const id of ids) {
+      if (state.locationsByShop[id]) continue;
+      state.locationsByShop[id] = { status: "loading", locations: [] };
+      fetchLocations(id);
+    }
+  }
+
+  async function fetchLocations(shopId) {
+    try {
+      const res = await api.listLocations(shopId);
+      const locations = Array.isArray(res.locations) ? res.locations : [];
+      state.locationsByShop[shopId] = {
+        status: "ready",
+        locations: locations.filter((loc) => loc && String(loc.id || "").trim()),
+      };
+    } catch (e) {
+      state.locationsByShop[shopId] = {
+        status: "error",
+        locations: [],
+        error: (e && e.message) || "locations unavailable",
+      };
+    }
+    render();
+  }
+
+  function locationLabel(loc) {
+    const id = String(loc.id);
+    const name = String(loc.name || "").trim();
+    const bits = [name || id];
+    if (loc.primary) bits.push("primary");
+    if (loc.active === false) bits.push("inactive");
+    return bits.join(" · ");
+  }
+
+  function locationOptions(shopId, value, emptyText) {
+    const entry = state.locationsByShop[shopId];
+    const locs = (entry && entry.locations) || [];
+    const selected = String(value || "");
+    const options = [el("option", { value: "", text: emptyText })];
+    const known = new Set();
+    for (const loc of locs) {
+      const id = String(loc.id);
+      known.add(id);
+      options.push(el("option", {
+        value: id,
+        text: locationLabel(loc),
+        selected: id === selected ? "selected" : undefined,
+      }));
+    }
+    if (selected && !known.has(selected)) {
+      options.push(el("option", {
+        value: selected,
+        text: `Saved location ${selected}`,
+        selected: "selected",
+      }));
+    }
+    return options;
+  }
+
+  function locationSelect(shopId, value, onChange, labels = {}) {
+    if (!shopId) {
+      return el("select", { disabled: "disabled" }, [
+        el("option", { value: "", text: labels.idleText || "Select a shop first" }),
+      ]);
+    }
+    const entry = state.locationsByShop[shopId];
+    if (!entry || entry.status === "loading") {
+      return el("select", { disabled: "disabled" }, [
+        el("option", { value: "", text: "Loading locations…" }),
+      ]);
+    }
+    if (entry.status === "error") {
+      return el("div", { className: "loc-error" }, [
+        el("select", { disabled: "disabled" }, [
+          el("option", { value: "", text: "Locations unavailable" }),
+        ]),
+        el("p", { className: "error", text: entry.error || "locations unavailable" }),
+        el("button", {
+          type: "button",
+          text: "Retry",
+          onClick: () => {
+            delete state.locationsByShop[shopId];
+            render();
+          },
+        }),
+      ]);
+    }
+    const locs = entry.locations || [];
+    const emptyText = labels.emptyText && locs.length
+      ? labels.emptyText
+      : (locs.length ? "Select location…" : "No locations on this shop");
+    return el("select", {
+      value: value || "",
+      onChange: (e) => onChange(e.target.value),
+    }, locationOptions(shopId, value, emptyText));
+  }
+
   function render() {
+    ensureLocationLists();
     const destList = state.form.destination_shop_ids || [];
     root.replaceChildren(
       el("div", { className: "shell" }, [
@@ -211,33 +366,87 @@ export function mount(root, { apiBase, onBack } = {}) {
           ]),
           el("div", { className: "form-row" }, [
             el("label", { text: "Source shop" }),
-            shopSelect(state.form.source_shop_id, (v) => { state.form.source_shop_id = v; }, "Source govel_shop_id"),
+            shopSelect(state.form.source_shop_id, (v) => {
+              state.form.source_shop_id = v;
+              state.form.source_location_id = "";
+              const next = { ...(state.form.dest_locations || {}) };
+              for (const id of state.form.destination_shop_ids || []) {
+                const row = next[id] || { source: "", dest: "" };
+                next[id] = { ...row, source: "" };
+              }
+              state.form.dest_locations = next;
+              render();
+            }, "Source govel_shop_id"),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Source location" }),
+            locationSelect(
+              state.form.source_shop_id,
+              displayedSourceLocation(),
+              setSourceLocation,
+              {
+                idleText: "Select a source shop first",
+                emptyText: sourceChoicesDiffer() ? "Multiple source locations saved" : "",
+              },
+            ),
+            sourceChoicesDiffer()
+              ? el("p", {
+                  className: "hint",
+                  text: "Saved links use different source locations. Choosing one applies it to every destination.",
+                })
+              : null,
           ]),
           el("div", { className: "form-row" }, [
             el("label", { text: "Destinations" }),
             el("div", { className: "dest-row" }, [
               shopSelect(state.destDraft, (v) => { state.destDraft = v; }, "Add destination"),
               el("button", {
+                type: "button",
                 text: "Add",
                 onClick: () => {
                   if (state.destDraft && !destList.includes(state.destDraft)) {
-                    state.form.destination_shop_ids = [...destList, state.destDraft];
+                    const id = state.destDraft;
+                    state.form.destination_shop_ids = [...destList, id];
+                    state.form.dest_locations = {
+                      ...(state.form.dest_locations || {}),
+                      [id]: { source: state.form.source_location_id || "", dest: "" },
+                    };
                     state.destDraft = "";
                     render();
                   }
                 },
               }),
             ]),
-            el("ul", { className: "chip-list" }, destList.map((id) =>
+            el("ul", { className: "dest-list" }, destList.map((id) =>
               el("li", {}, [
-                el("span", { text: shopLabel(id) }),
-                el("button", {
-                  text: "×",
-                  onClick: () => {
-                    state.form.destination_shop_ids = destList.filter((x) => x !== id);
-                    render();
+                el("div", { className: "dest-loc-head" }, [
+                  el("span", { text: shopLabel(id) }),
+                  el("button", {
+                    type: "button",
+                    text: "Remove",
+                    onClick: () => {
+                      state.form.destination_shop_ids = destList.filter((x) => x !== id);
+                      const next = { ...(state.form.dest_locations || {}) };
+                      delete next[id];
+                      state.form.dest_locations = next;
+                      render();
+                    },
+                  }),
+                ]),
+                locationSelect(
+                  id,
+                  ((state.form.dest_locations || {})[id] || {}).dest || "",
+                  (v) => {
+                    const row = (state.form.dest_locations || {})[id] || {
+                      source: state.form.source_location_id || "",
+                      dest: "",
+                    };
+                    state.form.dest_locations = {
+                      ...(state.form.dest_locations || {}),
+                      [id]: { ...row, dest: v },
+                    };
                   },
-                }),
+                ),
               ])
             )),
           ]),
@@ -266,22 +475,6 @@ export function mount(root, { apiBase, onBack } = {}) {
             }, ["newest", "source_wins", "dest_wins"].map((d) =>
               el("option", { value: d, text: d, selected: d === (state.form.conflict_policy || "newest") ? "selected" : undefined })
             )),
-          ]),
-          el("div", { className: "form-row" }, [
-            el("label", { text: "Source location id" }),
-            el("input", {
-              value: state.form.source_location_id || "",
-              placeholder: "Shopify location id on the source shop",
-              onInput: (e) => { state.form.source_location_id = e.target.value; },
-            }),
-          ]),
-          el("div", { className: "form-row" }, [
-            el("label", { text: "Destination location id" }),
-            el("input", {
-              value: state.form.dest_location_id || "",
-              placeholder: "Shopify location id on each destination",
-              onInput: (e) => { state.form.dest_location_id = e.target.value; },
-            }),
           ]),
           el("div", { className: "form-row" }, [
             el("label", { text: "Warehouse shop (ffhead)" }),

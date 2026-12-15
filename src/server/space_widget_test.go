@@ -56,9 +56,36 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		`"entryFunction": "mountSyncioConnections"`,
 		`"entryFunction": "mountSyncioDashboard"`,
 		`syncio-dashboard-entry.js?v=`,
+		`connections-entry.js?v=0.3.5`,
 	} {
 		if !strings.Contains(manifest, needle) {
 			t.Fatalf("manifest missing %s", needle)
+		}
+	}
+	connJS := readAsset(t, filepath.Join(root, "assets/admin/connections.js"))
+	for _, needle := range []string{
+		"locationLinksForSave",
+		"listLocations",
+		"dest_locations",
+		"Source location",
+	} {
+		if !strings.Contains(connJS, needle) {
+			t.Fatalf("connections.js missing %s", needle)
+		}
+	}
+	if strings.Contains(connJS, "Shopify location id on each destination") || strings.Contains(connJS, "dest_location_id: dstLoc") {
+		t.Fatal("connections form still copies one destination location id onto every shop")
+	}
+	if !strings.Contains(apiJS, "listLocations") {
+		t.Fatal("api.js missing listLocations")
+	}
+	for _, path := range []string{"connections-entry.js", "syncio-dashboard-entry.js"} {
+		entryJS := readAsset(t, filepath.Join(root, "assets/admin", path))
+		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.5"`) {
+			t.Fatalf("%s asset query is not cache-busted at 0.3.5", path)
+		}
+		if !strings.Contains(entryJS, "(function (global)") {
+			t.Fatalf("%s is not a classic IIFE", path)
 		}
 	}
 }

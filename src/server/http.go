@@ -31,6 +31,7 @@ func NewHTTPServer(store *syncio.Store, engine *syncio.Engine, shopify *syncio.S
 	h.Mux.HandleFunc("/api/dashboard", h.handleDashboard)
 	h.Mux.HandleFunc("/api/attributes", h.handleAttributes)
 	h.Mux.HandleFunc("/api/shops", h.handleShops)
+	h.Mux.HandleFunc("/api/locations", h.handleLocations)
 	h.Mux.HandleFunc("/api/connections", h.handleConnections)
 	h.Mux.HandleFunc("/api/connections/", h.handleConnectionByID)
 	h.Mux.HandleFunc("/api/mappings", h.handleMappings)
@@ -211,8 +212,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js";
-const LOCAL = "/assets/admin/connections.js";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.5";
+const LOCAL = "/assets/admin/connections.js?v=0.3.5";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {
@@ -252,6 +253,37 @@ func (h *HTTPServer) handleShops(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shops": shops})
+}
+
+// handleLocations proxies govel-shopify GET /api/locations for one connected shop.
+// The shop id is required so a missing selection cannot fall through to another shop.
+func (h *HTTPServer) handleLocations(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	shopID := strings.TrimSpace(r.URL.Query().Get("govel_shop_id"))
+	if shopID == "" {
+		writeErr(w, http.StatusBadRequest, "govel_shop_id required")
+		return
+	}
+	if h.Shopify == nil {
+		writeErr(w, http.StatusBadGateway, "govel-shopify client is not configured")
+		return
+	}
+	locs, err := h.Shopify.ListLocations(r.Context(), shopID)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if locs == nil {
+		locs = []syncio.ShopifyLocation{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"locations": locs})
 }
 
 func (h *HTTPServer) handleConnections(w http.ResponseWriter, r *http.Request) {
