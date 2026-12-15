@@ -2,6 +2,7 @@ package syncio
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -78,8 +79,45 @@ func TestStoreUpsertAllowsEmptyDestinations(t *testing.T) {
 	if len(c.DestinationShopIDs) != 0 {
 		t.Fatalf("destinations=%v", c.DestinationShopIDs)
 	}
+	if c.MatchBySKU || !c.MatchByBarcode {
+		t.Fatalf("explicit barcode-only flags sku=%v barcode=%v", c.MatchBySKU, c.MatchByBarcode)
+	}
 	got, ok := store.Get(c.ID)
 	if !ok || len(got.DestinationShopIDs) != 0 {
 		t.Fatalf("stored destinations=%v ok=%v", got.DestinationShopIDs, ok)
+	}
+}
+
+func TestNewConnectionDefaultsBothMatchFlags(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := store.Upsert(Connection{Name: "new", SourceShopID: "src"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.MatchBySKU || !c.MatchByBarcode {
+		t.Fatalf("default sku=%v barcode=%v", c.MatchBySKU, c.MatchByBarcode)
+	}
+}
+
+func TestUpsertRejectsBothMatchFlagsOff(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := store.Upsert(Connection{Name: "n", SourceShopID: "src", MatchBySKU: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.MatchBySKU = false
+	c.MatchByBarcode = false
+	if _, err := store.Upsert(c); err == nil || !strings.Contains(err.Error(), "match_by_sku or match_by_barcode must be on") {
+		t.Fatalf("err=%v", err)
+	}
+	got, ok := store.Get(c.ID)
+	if !ok || !got.MatchBySKU || got.MatchByBarcode {
+		t.Fatalf("rejected save changed stored flags: %+v", got)
 	}
 }

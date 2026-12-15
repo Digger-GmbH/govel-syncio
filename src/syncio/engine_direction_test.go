@@ -60,7 +60,7 @@ func TestSyncInventoryTwoWayWritesBothSides(t *testing.T) {
 	}
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
-		Enabled: true, InventorySyncEnabled: true,
+		Enabled: true, InventorySyncEnabled: true, MatchBySKU: true, MatchByBarcode: false,
 		InventoryDirection: "two_way", ConflictPolicy: ConflictNewest,
 		LocationLinks: []LocationLink{{
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
@@ -129,6 +129,7 @@ func TestSyncInventoryDestToSourceWritesSource(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, InventorySyncEnabled: true, InventoryDirection: "dest_to_source",
+		MatchBySKU: true, MatchByBarcode: false,
 		LocationLinks: []LocationLink{{
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
 		}},
@@ -273,6 +274,7 @@ func TestMapProductsPagesPastFirst250(t *testing.T) {
 	}
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"}, Enabled: true,
+		MatchBySKU: true, MatchByBarcode: false,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -302,6 +304,7 @@ func TestCursorSurvivesReopen(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, InventorySyncEnabled: true, InventoryDirection: "source_to_dest",
+		MatchBySKU: true, MatchByBarcode: false,
 		LocationLinks: []LocationLink{{
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
 		}},
@@ -365,6 +368,7 @@ func TestRetryTransientInventorySet(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, InventorySyncEnabled: true, InventoryDirection: "source_to_dest",
+		MatchBySKU: true, MatchByBarcode: false,
 		LocationLinks: []LocationLink{{
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
 		}},

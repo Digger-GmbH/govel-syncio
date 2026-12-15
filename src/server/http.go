@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -62,6 +63,19 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+// bothMatchFlagsOff is true only when the JSON sets both flags to false.
+// Omitted flags are not a rejection; a new connection defaults to both on.
+func bothMatchFlagsOff(raw []byte) bool {
+	var probe struct {
+		MatchBySKU     *bool `json:"match_by_sku"`
+		MatchByBarcode *bool `json:"match_by_barcode"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return false
+	}
+	return probe.MatchBySKU != nil && probe.MatchByBarcode != nil && !*probe.MatchBySKU && !*probe.MatchByBarcode
+}
+
 func connJSON(c syncio.Connection) map[string]any {
 	toggles := c.AttributeToggles
 	if toggles == nil {
@@ -81,6 +95,7 @@ func connJSON(c syncio.Connection) map[string]any {
 		"location_links":           c.LocationLinks,
 		"warehouse_shop_id":        c.WarehouseShopID,
 		"warehouse_location_id":    c.WarehouseLocationID,
+		"match_by_sku":             c.MatchBySKU,
 		"match_by_barcode":         c.MatchByBarcode,
 		"create_missing_products":  c.CreateMissingProducts,
 		"attribute_toggles":        toggles,
@@ -212,8 +227,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.5";
-const LOCAL = "/assets/admin/connections.js?v=0.3.5";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.6";
+const LOCAL = "/assets/admin/connections.js?v=0.3.6";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {
@@ -300,8 +315,17 @@ func (h *HTTPServer) handleConnections(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"connections": out})
 	case http.MethodPost:
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if bothMatchFlagsOff(raw) {
+			writeErr(w, http.StatusBadRequest, "match_by_sku or match_by_barcode must be on")
+			return
+		}
 		var body syncio.Connection
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.Unmarshal(raw, &body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}

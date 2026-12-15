@@ -48,6 +48,7 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			inventory_direction text NOT NULL DEFAULT 'two_way',
 			conflict_policy text NOT NULL DEFAULT 'newest',
 			match_by_barcode boolean NOT NULL DEFAULT true,
+			match_by_sku boolean NOT NULL DEFAULT true,
 			create_missing_products boolean NOT NULL DEFAULT false,
 			warehouse_shop_id text,
 			warehouse_location_id text,
@@ -116,6 +117,7 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			source_location_id text NOT NULL,
 			dest_location_id text NOT NULL
 		)`,
+		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS match_by_sku boolean NOT NULL DEFAULT true`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS order_forwarding_enabled boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS conflict_policy text NOT NULL DEFAULT 'newest'`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS warehouse_shop_id text`,
@@ -251,11 +253,11 @@ func (s *Store) savePostgres() error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO govel_syncio_connection (
 				id, name, source_shop_id, enabled, inventory_sync_enabled, product_sync_enabled,
-				order_forwarding_enabled, inventory_direction, conflict_policy, match_by_barcode,
+				order_forwarding_enabled, inventory_direction, conflict_policy, match_by_barcode, match_by_sku,
 				create_missing_products, warehouse_shop_id, warehouse_location_id, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 			c.ID, c.Name, c.SourceShopID, c.Enabled, c.InventorySyncEnabled, c.ProductSyncEnabled,
-			c.OrderForwardingEnabled, c.InventoryDirection, policy, c.MatchByBarcode,
+			c.OrderForwardingEnabled, c.InventoryDirection, policy, c.MatchByBarcode, c.MatchBySKU,
 			c.CreateMissingProducts, nullString(c.WarehouseShopID), nullString(c.WarehouseLocationID),
 			c.CreatedAt.UTC(), c.UpdatedAt.UTC(),
 		); err != nil {
@@ -369,7 +371,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 	var data storeFile
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, name, source_shop_id, enabled, inventory_sync_enabled, product_sync_enabled,
-			order_forwarding_enabled, inventory_direction, conflict_policy, match_by_barcode,
+			order_forwarding_enabled, inventory_direction, conflict_policy, match_by_barcode, match_by_sku,
 			create_missing_products, warehouse_shop_id, warehouse_location_id, created_at, updated_at
 		FROM govel_syncio_connection`)
 	if err != nil {
@@ -380,7 +382,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 		var warehouseShop, warehouseLoc sql.NullString
 		if err := rows.Scan(
 			&c.ID, &c.Name, &c.SourceShopID, &c.Enabled, &c.InventorySyncEnabled, &c.ProductSyncEnabled,
-			&c.OrderForwardingEnabled, &c.InventoryDirection, &c.ConflictPolicy, &c.MatchByBarcode,
+			&c.OrderForwardingEnabled, &c.InventoryDirection, &c.ConflictPolicy, &c.MatchByBarcode, &c.MatchBySKU,
 			&c.CreateMissingProducts, &warehouseShop, &warehouseLoc, &c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			rows.Close()

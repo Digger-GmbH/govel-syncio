@@ -63,7 +63,10 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 	if err != nil {
 		return nil, fmt.Errorf("list source products: %w", err)
 	}
-	srcIdx := indexVariants(srcProducts, conn.MatchByBarcode)
+	if !conn.MatchBySKU && !conn.MatchByBarcode {
+		return nil, fmt.Errorf("match_by_sku or match_by_barcode must be on")
+	}
+	srcIdx := indexVariants(srcProducts, conn.MatchBySKU, conn.MatchByBarcode)
 	policy := normalizeConflictPolicy(conn.ConflictPolicy)
 	res := &InventoryResult{
 		Notes: "conflict_policy=" + policy + "; every set includes the mapped location_id",
@@ -96,7 +99,7 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 		if err != nil {
 			return res, fmt.Errorf("list dest products: %w", err)
 		}
-		destIdx := indexVariants(destProducts, conn.MatchByBarcode)
+		destIdx := indexVariants(destProducts, conn.MatchBySKU, conn.MatchByBarcode)
 		srcLevels, destLevels := e.levelsOrVariant(ctx, res, conn.SourceShopID, link.SourceLocationID, destID, link.DestLocationID)
 
 		pairs := e.inventoryPairs(conn, destID, srcIdx, destIdx)
@@ -208,32 +211,36 @@ func (e *Engine) levelsOrVariant(ctx context.Context, res *InventoryResult, sour
 	return load(sourceShop, sourceLoc, "source"), load(destShop, destLoc, "destination")
 }
 
-func findRefByVariant(idx map[string]variantRef, variantID string) (variantRef, bool) {
+func findRefByVariant(idx variantIndex, variantID string) (variantRef, bool) {
 	if variantID == "" {
 		return variantRef{}, false
 	}
-	for _, ref := range idx {
-		if strconv.FormatInt(ref.VariantID, 10) == variantID {
+	id, err := strconv.ParseInt(variantID, 10, 64)
+	if err != nil {
+		return variantRef{}, false
+	}
+	ref, ok := idx.byID[id]
+	return ref, ok
+}
+
+// lookupMappedRef finds a saved link by its match key, then by variant id.
+// Manual links are not match keys, so the variant id keeps them working.
+func lookupMappedRef(idx variantIndex, kind, key, variantID string) (variantRef, bool) {
+	if kind != "" && key != "" {
+		if ref, ok := idx.match[kind+":"+strings.ToLower(key)]; ok {
 			return ref, true
 		}
 	}
-	return variantRef{}, false
+	return findRefByVariant(idx, variantID)
 }
 
-func (e *Engine) inventoryPairs(conn Connection, destID string, srcIdx, destIdx map[string]variantRef) []invPair {
+func (e *Engine) inventoryPairs(conn Connection, destID string, srcIdx, destIdx variantIndex) []invPair {
 	mappings := e.Store.ListMappings(conn.ID, destID)
 	if len(mappings) > 0 {
 		var pairs []invPair
 		for _, m := range mappings {
-			sk := m.MatchKind + ":" + strings.ToLower(m.MatchKey)
-			src, sok := srcIdx[sk]
-			dest, dok := destIdx[sk]
-			if !sok {
-				src, sok = findRefByVariant(srcIdx, m.SourceVariantID)
-			}
-			if !dok {
-				dest, dok = findRefByVariant(destIdx, m.DestVariantID)
-			}
+			src, sok := lookupMappedRef(srcIdx, m.MatchKind, m.MatchKey, m.SourceVariantID)
+			dest, dok := lookupMappedRef(destIdx, m.MatchKind, m.MatchKey, m.DestVariantID)
 			if !sok || !dok {
 				continue
 			}
@@ -253,17 +260,12 @@ func (e *Engine) inventoryPairs(conn Connection, destID string, srcIdx, destIdx 
 		return pairs
 	}
 	var pairs []invPair
-	for key, src := range srcIdx {
-		dest, ok := destIdx[key]
+	for key, src := range srcIdx.match {
+		dest, ok := destIdx.match[key]
 		if !ok {
 			continue
 		}
-		kind := "sku"
-		raw := strings.TrimPrefix(key, "sku:")
-		if strings.HasPrefix(key, "barcode:") {
-			kind = "barcode"
-			raw = strings.TrimPrefix(key, "barcode:")
-		}
+		kind, raw := splitIndexKey(key)
 		pairs = append(pairs, invPair{
 			key: raw, kind: kind, src: src, dest: dest,
 			srcVarID: strconv.FormatInt(src.VariantID, 10),
