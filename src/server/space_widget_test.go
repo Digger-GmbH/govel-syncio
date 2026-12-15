@@ -55,6 +55,7 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		`"bundleType": "iife"`,
 		`"entryFunction": "mountSyncioConnections"`,
 		`"entryFunction": "mountSyncioDashboard"`,
+		`syncio-dashboard-entry.js?v=`,
 	} {
 		if !strings.Contains(manifest, needle) {
 			t.Fatalf("manifest missing %s", needle)
