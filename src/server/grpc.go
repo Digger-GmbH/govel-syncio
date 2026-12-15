@@ -63,6 +63,7 @@ func (s *GRPCServer) UpsertConnection(ctx context.Context, req *proto.UpsertConn
 		AttributeToggles:     req.GetAttributeToggles(),
 		Enabled:              true,
 		InventorySyncEnabled: true,
+		MatchBySKU:           true,
 		MatchByBarcode:       true,
 	}
 	if req.Enabled != nil {
@@ -77,6 +78,8 @@ func (s *GRPCServer) UpsertConnection(ctx context.Context, req *proto.UpsertConn
 	if req.MatchByBarcode != nil {
 		in.MatchByBarcode = req.GetMatchByBarcode()
 	}
+	// Proto has no match_by_sku field. Keep the stored flag so a gRPC upsert
+	// does not turn SKU matching off. A new connection still defaults to both on.
 	if req.CreateMissingProducts != nil {
 		in.CreateMissingProducts = req.GetCreateMissingProducts()
 	}
@@ -88,6 +91,10 @@ func (s *GRPCServer) UpsertConnection(ctx context.Context, req *proto.UpsertConn
 	if prev, ok := s.Store.Get(in.ID); ok && in.ID != "" {
 		in.WarehouseShopID = prev.WarehouseShopID
 		in.WarehouseLocationID = prev.WarehouseLocationID
+		in.MatchBySKU = prev.MatchBySKU
+		if req.MatchByBarcode == nil {
+			in.MatchByBarcode = prev.MatchByBarcode
+		}
 	}
 	saved, err := s.Store.Upsert(in)
 	if err != nil {

@@ -47,7 +47,11 @@ type Connection struct {
 	WarehouseShopID string `json:"warehouse_shop_id,omitempty"`
 	// WarehouseLocationID is the Shopify location on the warehouse shop.
 	// Empty uses the location map's source_location_id for that destination.
-	WarehouseLocationID   string          `json:"warehouse_location_id,omitempty"`
+	WarehouseLocationID string `json:"warehouse_location_id,omitempty"`
+	// MatchBySKU and MatchByBarcode select the variant key.
+	// Both on: SKU and barcode must both match. Either one on: that field only.
+	// At least one must be on. A new connection defaults to both on.
+	MatchBySKU            bool            `json:"match_by_sku"`
 	MatchByBarcode        bool            `json:"match_by_barcode"`
 	CreateMissingProducts bool            `json:"create_missing_products"`
 	AttributeToggles      map[string]bool `json:"attribute_toggles"`
@@ -69,7 +73,7 @@ type ProductMapping struct {
 	ConnectionID      string     `json:"connection_id"`
 	DestinationShopID string     `json:"destination_shop_id"`
 	MatchKey          string     `json:"match_key"`
-	MatchKind         string     `json:"match_kind"` // sku | barcode
+	MatchKind         string     `json:"match_kind"` // sku | barcode | both | manual
 	SourceProductID   string     `json:"source_product_id,omitempty"`
 	SourceVariantID   string     `json:"source_variant_id,omitempty"`
 	DestProductID     string     `json:"dest_product_id,omitempty"`
@@ -220,7 +224,7 @@ func (s *Store) Get(id string) (Connection, bool) {
 	return Connection{}, false
 }
 
-func normalizeConnection(c Connection, isCreate bool) Connection {
+func normalizeConnection(c Connection, isCreate bool) (Connection, error) {
 	if c.InventoryDirection == "" {
 		c.InventoryDirection = "two_way"
 	}
@@ -230,11 +234,14 @@ func normalizeConnection(c Connection, isCreate bool) Connection {
 		c.InventoryDirection = "two_way"
 	}
 	c.ConflictPolicy = normalizeConflictPolicy(c.ConflictPolicy)
-	if isCreate {
-		// JSON omitempty / zero values: enable sensible defaults on first insert.
-		if !c.MatchByBarcode && c.ID == "" {
-			c.MatchByBarcode = true
-		}
+	if isCreate && !c.MatchBySKU && !c.MatchByBarcode {
+		// Omitted flags on a new connection. An explicit both-false body is rejected
+		// before Upsert so a save cannot turn the default back into both off.
+		c.MatchBySKU = true
+		c.MatchByBarcode = true
+	}
+	if !c.MatchBySKU && !c.MatchByBarcode {
+		return c, fmt.Errorf("match_by_sku or match_by_barcode must be on")
 	}
 	if c.AttributeToggles == nil {
 		c.AttributeToggles = DefaultAttributeToggles()
@@ -249,7 +256,7 @@ func normalizeConnection(c Connection, isCreate bool) Connection {
 	if c.DestinationShopIDs == nil {
 		c.DestinationShopIDs = []string{}
 	}
-	return c
+	return c, nil
 }
 
 func (s *Store) Upsert(in Connection) (Connection, error) {
@@ -274,7 +281,11 @@ func (s *Store) Upsert(in Connection) (Connection, error) {
 			break
 		}
 	}
-	in = normalizeConnection(in, isCreate)
+	var err error
+	in, err = normalizeConnection(in, isCreate)
+	if err != nil {
+		return Connection{}, err
+	}
 	if in.Name == "" || in.SourceShopID == "" {
 		return Connection{}, fmt.Errorf("name and source_shop_id are required")
 	}

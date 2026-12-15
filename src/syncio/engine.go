@@ -40,8 +40,67 @@ type variantRef struct {
 	Variants     []map[string]any
 }
 
-func indexVariants(products []ShopifyProduct, matchByBarcode bool) map[string]variantRef {
-	out := make(map[string]variantRef)
+// variantIndexKey is the one key a variant contributes under the connection flags.
+// SKU only: sku:<sku>. Barcode only: barcode:<barcode>. Both: both:<sku>\x1f<barcode>,
+// which matches only when SKU and barcode are both present and equal. Both off indexes nothing.
+func variantIndexKey(sku, barcode string, matchSKU, matchBarcode bool) (key, kind, raw string, ok bool) {
+	sku = strings.ToLower(strings.TrimSpace(sku))
+	barcode = strings.ToLower(strings.TrimSpace(barcode))
+	switch {
+	case matchSKU && matchBarcode:
+		if sku == "" || barcode == "" {
+			return "", "", "", false
+		}
+		return "both:" + sku + "\x1f" + barcode, "both", sku + "\x1f" + barcode, true
+	case matchSKU:
+		if sku == "" {
+			return "", "", "", false
+		}
+		return "sku:" + sku, "sku", sku, true
+	case matchBarcode:
+		if barcode == "" {
+			return "", "", "", false
+		}
+		return "barcode:" + barcode, "barcode", barcode, true
+	default:
+		return "", "", "", false
+	}
+}
+
+func splitIndexKey(key string) (kind, raw string) {
+	switch {
+	case strings.HasPrefix(key, "both:"):
+		return "both", strings.TrimPrefix(key, "both:")
+	case strings.HasPrefix(key, "barcode:"):
+		return "barcode", strings.TrimPrefix(key, "barcode:")
+	default:
+		return "sku", strings.TrimPrefix(key, "sku:")
+	}
+}
+
+func matchRuleNotes(matchSKU, matchBarcode bool) string {
+	switch {
+	case matchSKU && matchBarcode:
+		return "matched when SKU and barcode both match; paged"
+	case matchSKU:
+		return "matched by SKU; paged"
+	case matchBarcode:
+		return "matched by barcode; paged"
+	default:
+		return "match_by_sku or match_by_barcode must be on"
+	}
+}
+
+// variantIndex.match holds one key per variant under the connection flags.
+// byID holds every variant so a saved manual link still resolves when that variant
+// is not a match key (both flags on, and the variant is missing SKU or barcode).
+type variantIndex struct {
+	match map[string]variantRef
+	byID  map[int64]variantRef
+}
+
+func indexVariants(products []ShopifyProduct, matchSKU, matchBarcode bool) variantIndex {
+	out := variantIndex{match: map[string]variantRef{}, byID: map[int64]variantRef{}}
 	for _, p := range products {
 		images, metafields, variants := productMedia(p)
 		for _, v := range p.Variants {
@@ -68,12 +127,12 @@ func indexVariants(products []ShopifyProduct, matchByBarcode bool) map[string]va
 				Metafields:   metafields,
 				Variants:     variants,
 			}
-			if ref.SKU != "" {
-				out["sku:"+strings.ToLower(ref.SKU)] = ref
+			out.byID[ref.VariantID] = ref
+			key, _, _, ok := variantIndexKey(ref.SKU, ref.Barcode, matchSKU, matchBarcode)
+			if !ok {
+				continue
 			}
-			if matchByBarcode && ref.Barcode != "" {
-				out["barcode:"+strings.ToLower(ref.Barcode)] = ref
-			}
+			out.match[key] = ref
 		}
 	}
 	return out
@@ -146,27 +205,25 @@ func (e *Engine) mapProductsBySku(ctx context.Context, connectionID, destShopID 
 	if err != nil {
 		return nil, fmt.Errorf("list source products: %w", err)
 	}
-	srcIdx := indexVariants(srcProducts, conn.MatchByBarcode)
+	if !conn.MatchBySKU && !conn.MatchByBarcode {
+		return nil, fmt.Errorf("match_by_sku or match_by_barcode must be on")
+	}
+	srcIdx := indexVariants(srcProducts, conn.MatchBySKU, conn.MatchByBarcode)
 
-	res := &MapResult{Notes: "matched by SKU (barcode fallback when enabled); paged"}
+	res := &MapResult{Notes: matchRuleNotes(conn.MatchBySKU, conn.MatchByBarcode)}
 
 	for _, destID := range dests {
 		destProducts, err := e.Shopify.ListAllProducts(ctx, destID)
 		if err != nil {
 			return nil, fmt.Errorf("list dest products %s: %w", destID, err)
 		}
-		destIdx := indexVariants(destProducts, conn.MatchByBarcode)
+		destIdx := indexVariants(destProducts, conn.MatchBySKU, conn.MatchByBarcode)
 		matchedDest := map[string]bool{}
 		seenSource := map[string]bool{}
 
-		for key, src := range srcIdx {
-			kind := "sku"
-			raw := strings.TrimPrefix(key, "sku:")
-			if strings.HasPrefix(key, "barcode:") {
-				kind = "barcode"
-				raw = strings.TrimPrefix(key, "barcode:")
-			}
-			dest, ok := destIdx[key]
+		for key, src := range srcIdx.match {
+			kind, raw := splitIndexKey(key)
+			dest, ok := destIdx.match[key]
 			if !ok {
 				continue
 			}
@@ -193,12 +250,12 @@ func (e *Engine) mapProductsBySku(ctx context.Context, connectionID, destShopID 
 			res.Linked++
 		}
 
-		for key := range srcIdx {
+		for key := range srcIdx.match {
 			if !seenSource[key] {
 				res.UnmatchedSource++
 			}
 		}
-		for key := range destIdx {
+		for key := range destIdx.match {
 			if !matchedDest[key] {
 				res.UnmatchedDest++
 			}
@@ -336,7 +393,10 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 	if err != nil {
 		return nil, err
 	}
-	srcIdx := indexVariants(srcProducts, conn.MatchByBarcode)
+	if !conn.MatchBySKU && !conn.MatchByBarcode {
+		return nil, fmt.Errorf("match_by_sku or match_by_barcode must be on")
+	}
+	srcIdx := indexVariants(srcProducts, conn.MatchBySKU, conn.MatchByBarcode)
 	res := &ProductSyncResult{
 		Notes: "updates via PATCH /api/products/{id}; create-missing via POST /api/products (catalog.product_write; dest granted_scopes need write_products+read_products)",
 	}
@@ -358,7 +418,7 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 		if err != nil {
 			return nil, fmt.Errorf("list dest products: %w", err)
 		}
-		destIdx := indexVariants(destProducts, conn.MatchByBarcode)
+		destIdx := indexVariants(destProducts, conn.MatchBySKU, conn.MatchByBarcode)
 
 		mappings := e.Store.ListMappings(conn.ID, destID)
 		if len(mappings) == 0 {
@@ -373,7 +433,7 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 		for _, m := range mappings {
 			sk := m.MatchKind + ":" + strings.ToLower(m.MatchKey)
 			mappedKeys[sk] = true
-			src, ok := srcIdx[sk]
+			src, ok := lookupMappedRef(srcIdx, m.MatchKind, m.MatchKey, m.SourceVariantID)
 			if !ok {
 				res.Skipped++
 				res.Actions = append(res.Actions, ProductSyncAction{
@@ -381,6 +441,11 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 					Action: "skip", Reason: "source variant missing",
 				})
 				continue
+			}
+			for key, ref := range srcIdx.match {
+				if ref.VariantID == src.VariantID {
+					mappedKeys[key] = true
+				}
 			}
 			if len(enabledAttrs) == 0 {
 				continue
@@ -416,23 +481,13 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 			continue
 		}
 
-		// Prefer SKU keys for create-missing; fall back to barcode-only variants.
 		seenCreate := map[string]bool{}
-		for key, src := range srcIdx {
+		for key, src := range srcIdx.match {
 			if mappedKeys[key] {
 				continue
 			}
-			kind := "sku"
-			raw := strings.TrimPrefix(key, "sku:")
-			if strings.HasPrefix(key, "barcode:") {
-				kind = "barcode"
-				raw = strings.TrimPrefix(key, "barcode:")
-				// Skip barcode-only create when a SKU key for same variant will run.
-				if src.SKU != "" {
-					continue
-				}
-			}
-			if dest, exists := destIdx[key]; exists {
+			kind, raw := splitIndexKey(key)
+			if dest, exists := destIdx.match[key]; exists {
 				// Product already exists (previous create whose mapping row was lost). Link it.
 				act := ProductSyncAction{
 					MatchKey: raw, DestinationShopID: destID, Action: "link",

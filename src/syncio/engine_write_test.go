@@ -51,6 +51,7 @@ func TestSyncInventoryAppliesSet(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, InventorySyncEnabled: true, InventoryDirection: "source_to_dest",
+		MatchBySKU: true, MatchByBarcode: false,
 		LocationLinks: []LocationLink{{
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
 		}},
@@ -105,6 +106,7 @@ func TestSyncProductsCreateMissing(t *testing.T) {
 	conn, err := store.Upsert(Connection{
 		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
 		Enabled: true, ProductSyncEnabled: true, CreateMissingProducts: true,
+		MatchBySKU: true, MatchByBarcode: false,
 		AttributeToggles: map[string]bool{"title": true},
 	})
 	if err != nil {

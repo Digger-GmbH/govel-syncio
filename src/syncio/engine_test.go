@@ -12,18 +12,18 @@ func TestIndexVariantsSKUAndBarcode(t *testing.T) {
 			{ID: 11, SKU: "", Barcode: "222", InventoryQuantity: 1},
 		},
 	}}
-	idx := indexVariants(products, true)
-	if _, ok := idx["sku:abc"]; !ok {
+	idx := indexVariants(products, true, false)
+	if _, ok := idx.match["sku:abc"]; !ok {
 		t.Fatal("missing sku")
 	}
-	if _, ok := idx["barcode:111"]; !ok {
-		t.Fatal("missing barcode")
+	if _, ok := idx.match["barcode:111"]; ok {
+		t.Fatal("sku-only indexed a barcode")
 	}
-	if _, ok := idx["barcode:222"]; !ok {
-		t.Fatal("missing barcode-only variant")
+	bar := indexVariants(products, false, true)
+	if _, ok := bar.match["barcode:111"]; !ok || bar.match["barcode:222"].VariantID != 11 {
+		t.Fatal("barcode-only index")
 	}
-	idxNo := indexVariants(products, false)
-	if _, ok := idxNo["barcode:111"]; ok {
-		t.Fatal("barcode should be off")
+	if _, ok := bar.match["sku:abc"]; ok {
+		t.Fatal("barcode-only indexed a sku")
 	}
 }

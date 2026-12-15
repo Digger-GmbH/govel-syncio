@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.5";
+import { createApi, el } from "./api.js?v=0.3.6";
 
 const emptyForm = () => ({
   name: "",
@@ -14,6 +14,7 @@ const emptyForm = () => ({
   dest_locations: {},
   warehouse_shop_id: "",
   warehouse_location_id: "",
+  match_by_sku: true,
   match_by_barcode: true,
   create_missing_products: false,
   attribute_toggles: {},
@@ -98,6 +99,11 @@ export function mount(root, { apiBase, onBack } = {}) {
         dest_locations: destLocations,
         ...rest
       } = state.form;
+      if (!rest.match_by_sku && !rest.match_by_barcode) {
+        state.error = "Turn on Match SKU or Match barcode";
+        render();
+        return;
+      }
       const destinationShopIds = (rest.destination_shop_ids || []).filter(Boolean);
       const body = {
         ...rest,
@@ -144,6 +150,7 @@ export function mount(root, { apiBase, onBack } = {}) {
       dest_locations: destLocations,
       warehouse_shop_id: c.warehouse_shop_id || "",
       warehouse_location_id: c.warehouse_location_id || "",
+      match_by_sku: !!c.match_by_sku,
       match_by_barcode: !!c.match_by_barcode,
       create_missing_products: !!c.create_missing_products,
       attribute_toggles: { ...(c.attribute_toggles || {}) },
@@ -455,6 +462,7 @@ export function mount(root, { apiBase, onBack } = {}) {
             check("Inventory sync", state.form.inventory_sync_enabled, (v) => { state.form.inventory_sync_enabled = v; }),
             check("Product sync", state.form.product_sync_enabled, (v) => { state.form.product_sync_enabled = v; }),
             check("Order forwarding", state.form.order_forwarding_enabled, (v) => { state.form.order_forwarding_enabled = v; }),
+            check("Match SKU", state.form.match_by_sku, (v) => { state.form.match_by_sku = v; }),
             check("Match barcode", state.form.match_by_barcode, (v) => { state.form.match_by_barcode = v; }),
             check("Create missing", state.form.create_missing_products, (v) => { state.form.create_missing_products = v; }),
           ]),

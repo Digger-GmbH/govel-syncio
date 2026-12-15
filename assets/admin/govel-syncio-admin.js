@@ -1,4 +1,4 @@
-import { mount } from "./connections.js?v=0.3.5";
+import { mount } from "./connections.js?v=0.3.6";
 
 export function mountSyncioAdmin(root, opts) {
   return mount(root, opts);

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Digger-GmbH/govel-syncio/src/syncio"
@@ -48,6 +49,28 @@ func TestMutatingHTTPRequiresAdminGroup(t *testing.T) {
 	h.ServeHTTP(grec, get)
 	if grec.Code != http.StatusOK {
 		t.Fatalf("read without group: %d", grec.Code)
+	}
+}
+
+func TestConnectionRejectsBothMatchFlagsOff(t *testing.T) {
+	store, err := syncio.NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHTTPServer(store, &syncio.Engine{Store: store}, nil, "")
+	body := `{"name":"x","source_shop_id":"s","match_by_sku":false,"match_by_barcode":false}`
+	req := httptest.NewRequest(http.MethodPost, "/api/connections", bytes.NewBufferString(body))
+	req.Header.Set("X-Govel-Groups", "admin")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "match_by_sku or match_by_barcode must be on") {
+		t.Fatalf("body %s", rec.Body.String())
+	}
+	if len(store.List()) != 0 {
+		t.Fatal("both-off connection was stored")
 	}
 }
 

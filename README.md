@@ -12,7 +12,7 @@ Design: Project store `docs/govel-syncio.md` (GV-75).
 
 - Multi-store connections (one source → N destinations)
 - Attribute toggles for product sync (title, description, images, price, tags, variants, status, metafields, …)
-- SKU / barcode product mapping job
+- Product mapping: Match SKU only, Match barcode only, or both (SKU and barcode must match). At least one flag stays on. A new connection starts with both on.
 - Inventory sync via govel-shopify `POST /api/inventory/set` (`catalog.inventory_write`), including mapped `location_id`
 - Connection form location dropdowns read govel-shopify `GET /api/locations?govel_shop_id=` for the selected shop. Destination locations are stored per destination shop.
 - Directions: `source_to_dest`, `dest_to_source`, and `two_way` (conflict policy `newest` by default, or `source_wins` / `dest_wins`)
@@ -62,7 +62,7 @@ Plugin-owned recipes: `docs/fixtures/syncio-jobs.json`. Create via Govel Admin �
 
 | RPC | Purpose |
 |-----|---------|
-| `MapProductsBySku` | Link variants across shops by SKU/barcode |
+| `MapProductsBySku` | Link variants by SKU, by barcode, or by both when both flags are on |
 | `SyncInventory` | Apply stock at the mapped location. `two_way` uses `conflict_policy` (default `newest`) |
 | `SyncProducts` | Push toggled attributes source → destinations |
 | `ForwardOrders` | Dest paid/open orders → create fulfillment order on source, after the warehouse stock gate |
@@ -70,7 +70,7 @@ Plugin-owned recipes: `docs/fixtures/syncio-jobs.json`. Create via Govel Admin �
 
 ## Manifest / install
 
-- Plugin id: `govelSyncio` (version **0.3.5**)
+- Plugin id: `govelSyncio` (version **0.3.6**)
 - Tables: `govel_syncio_connection` (`conflict_policy` default `newest`), `_destination`, `_attribute_toggle`, `_product_mapping`, `_order_mapping`, `_sync_cursor` (`last_error`, `status`), `_location_map`
 - gRPC: `plugins.govel_syncio.v1.SyncioService` / descriptor `proto/syncio.desc`
 - Admin widgets: Syncio Connections + Syncio Dashboard (Space)
