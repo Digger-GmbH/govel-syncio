@@ -115,6 +115,45 @@ func TestLocationsRequireShopAndProxyConnector(t *testing.T) {
 	}
 }
 
+func TestShopsListUsesConnectorJSON(t *testing.T) {
+	shopifySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/shops" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"shops":[{"id":"shop-1","name":"FF Head","shop_domain":"ffhead.myshopify.com","enabled":true}]}`))
+	}))
+	defer shopifySrv.Close()
+
+	store := syncio.NewDegradedStore()
+	engine := &syncio.Engine{Store: store}
+	h := NewHTTPServer(store, engine, syncio.NewShopifyClient(shopifySrv.URL), "")
+	req := httptest.NewRequest(http.MethodGet, "/plugins/govelSyncio/api/shops", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"id":"shop-1"`) {
+		t.Fatalf("body %s", rec.Body.String())
+	}
+
+	down := NewHTTPServer(store, engine, syncio.NewShopifyClient("http://127.0.0.1:1"), "")
+	downReq := httptest.NewRequest(http.MethodGet, "/api/shops", nil)
+	downRec := httptest.NewRecorder()
+	down.ServeHTTP(downRec, downReq)
+	if downRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("down status %d %s", downRec.Code, downRec.Body.String())
+	}
+	if ct := downRec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("down content-type %q", ct)
+	}
+	if !strings.Contains(downRec.Body.String(), `"error"`) {
+		t.Fatalf("down body %s", downRec.Body.String())
+	}
+}
+
 func TestHealth200WithoutDatabase(t *testing.T) {
 	h := degradedServer(t)
 	for _, path := range []string{"/api/health", "/plugins/govelSyncio/api/health"} {

@@ -45,7 +45,7 @@ func main() {
 		log.Fatalf("bootstrap connections: %v", err)
 	}
 
-	shopify := syncio.NewShopifyClient(env("SHOPIFY_HTTP_BASE", "http://127.0.0.1:8081"))
+	shopify := syncio.NewShopifyClient(syncio.ResolveShopifyBase(os.Getenv("SHOPIFY_HTTP_BASE"), syncio.InKubernetes()))
 	engine := &syncio.Engine{Store: store, Shopify: shopify}
 	if mode == syncio.StoreModeDegraded {
 		engine.SyncDisabled = syncio.ErrDatabaseNotConfigured.Error()
