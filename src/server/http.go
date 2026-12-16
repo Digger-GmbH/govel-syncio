@@ -265,7 +265,9 @@ func (h *HTTPServer) handleShops(w http.ResponseWriter, r *http.Request) {
 	}
 	shops, err := h.Shopify.ListShops(r.Context())
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		// 502 is reserved for the host proxy: it replaces that status with the
+		// Govel 503 HTML page. An upstream shopify failure must stay JSON.
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shops": shops})
@@ -288,12 +290,12 @@ func (h *HTTPServer) handleLocations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.Shopify == nil {
-		writeErr(w, http.StatusBadGateway, "govel-shopify client is not configured")
+		writeErr(w, http.StatusServiceUnavailable, "govel-shopify client is not configured")
 		return
 	}
 	locs, err := h.Shopify.ListLocations(r.Context(), shopID)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	if locs == nil {

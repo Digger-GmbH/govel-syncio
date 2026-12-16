@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.3.7",
+    "version": "0.3.8",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -42,7 +42,7 @@
     },
     {
       "key": "SHOPIFY_HTTP_BASE",
-      "description": "Base URL of govel-shopify HTTP API (shop registry + product reads)",
+      "description": "Base URL of the govel-shopify HTTP API (shop registry and product reads). http://127.0.0.1:8081 is local compose only. In Kubernetes a loopback or empty value is replaced with http://govel-govelshopify:8080. A non-loopback value is used as set.",
       "required": false,
       "defaultValue": "http://127.0.0.1:8081",
       "sensitive": false
