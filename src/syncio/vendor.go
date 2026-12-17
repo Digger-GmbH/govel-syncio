@@ -7,14 +7,22 @@ import (
 
 // VendorShop assigns one product vendor to one shop on a connection.
 // A shop lists every row with its shop id, so it can own several vendors.
-// TagRules are that vendor's extra matchers. A rule matches a product when the
-// product vendor equals the rule or a product tag equals the rule. "fwsc" is
-// the Frei Wild members-area rule: vendor fwsc or tag fwsc.
-// The source shop keeps every product that matches no row.
+// Conditions do not choose the shop. On import they add extra tags when they match.
+// The source shop keeps every product whose vendor matches no row.
 type VendorShop struct {
-	Vendor   string   `json:"vendor"`
-	ShopID   string   `json:"shop_id"`
-	TagRules []string `json:"tag_rules,omitempty"`
+	Vendor     string         `json:"vendor"`
+	ShopID     string         `json:"shop_id"`
+	Conditions []TagCondition `json:"conditions,omitempty"`
+}
+
+// TagCondition is one import rule stored on a vendor row.
+// Match names the product field. Equals is the value that field must have.
+// ExtraTags is the list applied when the condition matches. The example
+// vendor fwsc stores match "vendor", equals "fwsc", extra_tags ["fwsc"].
+type TagCondition struct {
+	Match     string   `json:"match"`
+	Equals    string   `json:"equals"`
+	ExtraTags []string `json:"extra_tags"`
 }
 
 func normalizeVendor(vendor string) string {
@@ -47,74 +55,67 @@ func normalizeVendorShops(c Connection) (Connection, error) {
 		if _, ok := allowed[govelShopID(shopID)]; !ok {
 			return c, fmt.Errorf("vendor %q must belong to the source shop or a destination", vendor)
 		}
-		tags := normalizeTagRules(row.TagRules)
+		conditions, err := normalizeConditions(row.Conditions)
+		if err != nil {
+			return c, fmt.Errorf("vendor %q: %w", vendor, err)
+		}
 		seen[key] = struct{}{}
-		out = append(out, VendorShop{Vendor: vendor, ShopID: shopID, TagRules: tags})
-	}
-	if err := rejectSplitRules(out); err != nil {
-		return c, err
+		out = append(out, VendorShop{Vendor: vendor, ShopID: shopID, Conditions: conditions})
 	}
 	c.VendorShops = out
 	return c, nil
 }
 
-func normalizeTagRules(rules []string) []string {
-	if len(rules) == 0 {
+func normalizeConditions(conditions []TagCondition) ([]TagCondition, error) {
+	if len(conditions) == 0 {
+		return nil, nil
+	}
+	out := make([]TagCondition, 0, len(conditions))
+	for _, cond := range conditions {
+		match := strings.ToLower(strings.TrimSpace(cond.Match))
+		switch match {
+		case "vendor":
+		case "":
+			return nil, fmt.Errorf("a condition needs a match")
+		default:
+			return nil, fmt.Errorf("condition match %q is not supported", cond.Match)
+		}
+		equals := strings.TrimSpace(cond.Equals)
+		if equals == "" {
+			return nil, fmt.Errorf("a condition needs a value")
+		}
+		tags := normalizeTagList(cond.ExtraTags)
+		if len(tags) == 0 {
+			return nil, fmt.Errorf("a condition needs extra tags")
+		}
+		out = append(out, TagCondition{Match: match, Equals: equals, ExtraTags: tags})
+	}
+	return out, nil
+}
+
+func normalizeTagList(tags []string) []string {
+	if len(tags) == 0 {
 		return nil
 	}
 	seen := map[string]struct{}{}
-	out := make([]string, 0, len(rules))
-	for _, rule := range rules {
-		rule = strings.TrimSpace(rule)
-		if rule == "" {
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
 			continue
 		}
-		key := normalizeVendor(rule)
+		key := normalizeVendor(tag)
 		if _, ok := seen[key]; ok {
 			continue
 		}
 		seen[key] = struct{}{}
-		out = append(out, rule)
+		out = append(out, tag)
 	}
 	return out
 }
 
-// rejectSplitRules keeps one rule on one shop. A tag rule and a vendor name
-// that normalize to the same text are the same rule.
-func rejectSplitRules(rows []VendorShop) error {
-	type claim struct {
-		shop string
-		what string
-	}
-	claimed := map[string]claim{}
-	note := func(key, shop, what string) error {
-		if key == "" {
-			return nil
-		}
-		prev, ok := claimed[key]
-		if ok && govelShopID(prev.shop) != govelShopID(shop) {
-			return fmt.Errorf("%s %q is already assigned to another shop", what, key)
-		}
-		if !ok {
-			claimed[key] = claim{shop: shop, what: what}
-		}
-		return nil
-	}
-	for _, row := range rows {
-		if err := note(normalizeVendor(row.Vendor), row.ShopID, "vendor"); err != nil {
-			return err
-		}
-		for _, rule := range row.TagRules {
-			if err := note(normalizeVendor(rule), row.ShopID, "tag rule"); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // VendorsForShop lists the vendors assigned to shopID, in stored order.
-// One shop can own several vendors. Tag rules stay on each vendor row.
+// One shop can own several vendors. Conditions stay on each vendor row.
 func VendorsForShop(c Connection, shopID string) []string {
 	if govelShopID(shopID) == "" {
 		return nil
@@ -150,34 +151,61 @@ func productTags(tags string) []string {
 	return out
 }
 
-func rowMatchesProduct(row VendorShop, vendor string, tags []string) bool {
-	if normalizeVendor(vendor) != "" && normalizeVendor(row.Vendor) == normalizeVendor(vendor) {
-		return true
+func conditionMatches(cond TagCondition, vendor string) bool {
+	switch strings.ToLower(strings.TrimSpace(cond.Match)) {
+	case "vendor":
+		return normalizeVendor(cond.Equals) != "" && normalizeVendor(cond.Equals) == normalizeVendor(vendor)
+	default:
+		return false
 	}
-	for _, rule := range row.TagRules {
-		key := normalizeVendor(rule)
-		if key == "" {
+}
+
+// importTags appends the extra tags of every condition that matches this product.
+// Only the row for the product's own vendor is considered. Tags never choose the shop.
+func importTags(c Connection, vendor, tags string) string {
+	existing := productTags(tags)
+	seen := map[string]struct{}{}
+	for _, tag := range existing {
+		seen[normalizeVendor(tag)] = struct{}{}
+	}
+	out := append([]string{}, existing...)
+	if normalizeVendor(vendor) == "" {
+		return strings.Join(out, ", ")
+	}
+	for _, row := range c.VendorShops {
+		if normalizeVendor(row.Vendor) != normalizeVendor(vendor) {
 			continue
 		}
-		if normalizeVendor(vendor) == key {
-			return true
-		}
-		for _, tag := range tags {
-			if normalizeVendor(tag) == key {
-				return true
+		for _, cond := range row.Conditions {
+			if !conditionMatches(cond, vendor) {
+				continue
+			}
+			for _, tag := range cond.ExtraTags {
+				key := normalizeVendor(tag)
+				if key == "" {
+					continue
+				}
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				out = append(out, strings.TrimSpace(tag))
 			}
 		}
 	}
-	return false
+	return strings.Join(out, ", ")
 }
 
-// productOwner is the shop a product is assigned to. Unassigned products,
-// and products that match two shops, stay with the source (ok is false).
-func productOwner(c Connection, vendor, tags string) (string, bool) {
-	parsed := productTags(tags)
+// productOwner is the shop a product is assigned to. Unassigned products stay
+// with the source (ok is false). A product tag does not assign a shop.
+func productOwner(c Connection, vendor string) (string, bool) {
+	key := normalizeVendor(vendor)
+	if key == "" {
+		return "", false
+	}
 	var owner string
 	for _, row := range c.VendorShops {
-		if !rowMatchesProduct(row, vendor, parsed) {
+		if normalizeVendor(row.Vendor) != key {
 			continue
 		}
 		if owner != "" && govelShopID(owner) != govelShopID(row.ShopID) {
@@ -193,13 +221,13 @@ func productOwner(c Connection, vendor, tags string) (string, bool) {
 
 // destinationOwnsProduct reports whether destID may receive this product.
 // The source keeps every product. A destination receives it only when the
-// vendor map assigns it to that shop, by vendor or by one of that vendor's tag rules.
+// vendor map assigns that vendor to the destination.
 // A blank product with an empty map still matches, so connections that have not
-// set ownership keep syncing products that carry no vendor and no tags.
-func destinationOwnsProduct(c Connection, destID, vendor, tags string) bool {
-	if len(c.VendorShops) == 0 && normalizeVendor(vendor) == "" && len(productTags(tags)) == 0 {
+// set ownership keep syncing products that carry no vendor.
+func destinationOwnsProduct(c Connection, destID, vendor string) bool {
+	if len(c.VendorShops) == 0 && normalizeVendor(vendor) == "" {
 		return true
 	}
-	owner, ok := productOwner(c, vendor, tags)
+	owner, ok := productOwner(c, vendor)
 	return ok && govelShopID(owner) == govelShopID(destID) && govelShopID(destID) != ""
 }

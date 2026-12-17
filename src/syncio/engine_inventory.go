@@ -244,7 +244,7 @@ func (e *Engine) inventoryPairs(conn Connection, destID string, srcIdx, destIdx 
 			if !sok || !dok {
 				continue
 			}
-			if !destinationOwnsProduct(conn, destID, src.Vendor, src.Tags) {
+			if !destinationOwnsProduct(conn, destID, src.Vendor) {
 				continue
 			}
 			srcVar := m.SourceVariantID
@@ -264,7 +264,7 @@ func (e *Engine) inventoryPairs(conn Connection, destID string, srcIdx, destIdx 
 	}
 	var pairs []invPair
 	for key, src := range srcIdx.match {
-		if !destinationOwnsProduct(conn, destID, src.Vendor, src.Tags) {
+		if !destinationOwnsProduct(conn, destID, src.Vendor) {
 			continue
 		}
 		dest, ok := destIdx.match[key]

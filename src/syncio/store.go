@@ -56,8 +56,8 @@ type Connection struct {
 	MatchByBarcode        bool `json:"match_by_barcode"`
 	CreateMissingProducts bool `json:"create_missing_products"`
 	// VendorShops says which vendors belong to which shop. A shop lists every
-	// row with its shop id. Each row can carry tag rules. Nil on update keeps
-	// the stored rows. An empty list clears them.
+	// row with its shop id. Each row can carry import conditions. Nil on update
+	// keeps the stored rows. An empty list clears them.
 	VendorShops      []VendorShop    `json:"vendor_shops,omitempty"`
 	AttributeToggles map[string]bool `json:"attribute_toggles"`
 	CreatedAt        time.Time       `json:"created_at"`

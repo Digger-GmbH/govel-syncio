@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.11";
+import { createApi, el } from "./api.js?v=0.3.12";
 
 const emptyForm = () => ({
   name: "",
@@ -136,12 +136,19 @@ export function mount(root, { apiBase, onBack } = {}) {
       for (const row of state.form.vendor_shops || []) {
         const vendor = String((row && row.vendor) || "").trim();
         const shopId = String((row && row.shop_id) || "").trim();
-        const tagRules = String((row && row.tag_rules_text) || "")
-          .split(",")
-          .map((part) => part.trim())
-          .filter(Boolean);
-        if (!vendor && !shopId && tagRules.length === 0) continue;
-        vendorShops.push({ vendor, shop_id: shopId, tag_rules: tagRules });
+        const conditions = [];
+        for (const cond of (row && row.conditions) || []) {
+          const match = String((cond && cond.match) || "").trim();
+          const equals = String((cond && cond.equals) || "").trim();
+          const extraTags = String((cond && cond.extra_tags_text) || "")
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean);
+          if (!match && !equals && extraTags.length === 0) continue;
+          conditions.push({ match: match || "vendor", equals, extra_tags: extraTags });
+        }
+        if (!vendor && !shopId && conditions.length === 0) continue;
+        vendorShops.push({ vendor, shop_id: shopId, conditions });
       }
       const body = {
         ...rest,
@@ -207,7 +214,11 @@ export function mount(root, { apiBase, onBack } = {}) {
       vendor_shops: (c.vendor_shops || []).map((row) => ({
         vendor: (row && row.vendor) || "",
         shop_id: (row && row.shop_id) || "",
-        tag_rules_text: Array.isArray(row && row.tag_rules) ? row.tag_rules.join(", ") : "",
+        conditions: (Array.isArray(row && row.conditions) ? row.conditions : []).map((cond) => ({
+          match: (cond && cond.match) || "vendor",
+          equals: (cond && cond.equals) || "",
+          extra_tags_text: Array.isArray(cond && cond.extra_tags) ? cond.extra_tags.join(", ") : "",
+        })),
       })),
       attribute_toggles: { ...(c.attribute_toggles || {}) },
     };
@@ -561,38 +572,97 @@ export function mount(root, { apiBase, onBack } = {}) {
             el("label", { text: "Vendor ownership" }),
             el("p", {
               className: "hint",
-              text: "The source shop keeps every product that is not assigned. A shop can own several vendors. Each vendor can list tag rules, comma-separated. A rule matches the product vendor or a product tag. Frei Wild members area is fwsc.",
+              text: "The source shop keeps every product whose vendor is not assigned. A shop can own several vendors. A condition does not choose the shop. On import it adds extra tags when the product field matches. Vendor fwsc with extra tag fwsc tags those products fwsc.",
             }),
             ...(state.form.vendor_shops || []).map((row, index) =>
-              el("div", { className: "dest-row" }, [
-                el("input", {
-                  value: row.vendor || "",
-                  placeholder: "Vendor",
-                  onInput: (e) => {
+              el("div", { className: "vendor-row" }, [
+                el("div", { className: "dest-row" }, [
+                  el("input", {
+                    value: row.vendor || "",
+                    placeholder: "Vendor",
+                    onInput: (e) => {
+                      const next = [...(state.form.vendor_shops || [])];
+                      next[index] = { ...next[index], vendor: e.target.value };
+                      state.form.vendor_shops = next;
+                    },
+                  }),
+                  shopSelect(row.shop_id || "", (v) => {
                     const next = [...(state.form.vendor_shops || [])];
-                    next[index] = { ...next[index], vendor: e.target.value };
+                    next[index] = { ...next[index], shop_id: v };
                     state.form.vendor_shops = next;
-                  },
-                }),
-                shopSelect(row.shop_id || "", (v) => {
-                  const next = [...(state.form.vendor_shops || [])];
-                  next[index] = { ...next[index], shop_id: v };
-                  state.form.vendor_shops = next;
-                }, "Shop"),
-                el("input", {
-                  value: row.tag_rules_text || "",
-                  placeholder: "Tag rules, e.g. fwsc",
-                  onInput: (e) => {
-                    const next = [...(state.form.vendor_shops || [])];
-                    next[index] = { ...next[index], tag_rules_text: e.target.value };
-                    state.form.vendor_shops = next;
-                  },
-                }),
+                  }, "Shop"),
+                  el("button", {
+                    type: "button",
+                    text: "Remove",
+                    onClick: () => {
+                      state.form.vendor_shops = (state.form.vendor_shops || []).filter((_, i) => i !== index);
+                      render();
+                    },
+                  }),
+                ]),
+                ...((row.conditions || []).map((cond, condIndex) =>
+                  el("div", { className: "dest-row" }, [
+                    el("span", { text: "When" }),
+                    el("select", {
+                      value: cond.match || "vendor",
+                      onChange: (e) => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        const conditions = [...(next[index].conditions || [])];
+                        conditions[condIndex] = { ...conditions[condIndex], match: e.target.value };
+                        next[index] = { ...next[index], conditions };
+                        state.form.vendor_shops = next;
+                      },
+                    }, [
+                      el("option", { value: "vendor", text: "vendor", selected: (cond.match || "vendor") === "vendor" ? "selected" : undefined }),
+                    ]),
+                    el("span", { text: "equals" }),
+                    el("input", {
+                      value: cond.equals || "",
+                      placeholder: "fwsc",
+                      onInput: (e) => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        const conditions = [...(next[index].conditions || [])];
+                        conditions[condIndex] = { ...conditions[condIndex], equals: e.target.value };
+                        next[index] = { ...next[index], conditions };
+                        state.form.vendor_shops = next;
+                      },
+                    }),
+                    el("input", {
+                      value: cond.extra_tags_text || "",
+                      placeholder: "Extra tags, e.g. fwsc",
+                      onInput: (e) => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        const conditions = [...(next[index].conditions || [])];
+                        conditions[condIndex] = { ...conditions[condIndex], extra_tags_text: e.target.value };
+                        next[index] = { ...next[index], conditions };
+                        state.form.vendor_shops = next;
+                      },
+                    }),
+                    el("button", {
+                      type: "button",
+                      text: "Remove condition",
+                      onClick: () => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        next[index] = {
+                          ...next[index],
+                          conditions: (next[index].conditions || []).filter((_, i) => i !== condIndex),
+                        };
+                        state.form.vendor_shops = next;
+                        render();
+                      },
+                    }),
+                  ])
+                )),
                 el("button", {
                   type: "button",
-                  text: "Remove",
+                  text: "Add condition",
                   onClick: () => {
-                    state.form.vendor_shops = (state.form.vendor_shops || []).filter((_, i) => i !== index);
+                    const next = [...(state.form.vendor_shops || [])];
+                    next[index] = {
+                      ...next[index],
+                      conditions: [...(next[index].conditions || []), { match: "vendor", equals: next[index].vendor || "", extra_tags_text: "" }],
+                    };
+                    state.form.vendor_shops = next;
                     render();
                   },
                 }),
@@ -602,7 +672,7 @@ export function mount(root, { apiBase, onBack } = {}) {
               type: "button",
               text: "Add vendor",
               onClick: () => {
-                state.form.vendor_shops = [...(state.form.vendor_shops || []), { vendor: "", shop_id: state.form.source_shop_id || "", tag_rules_text: "" }];
+                state.form.vendor_shops = [...(state.form.vendor_shops || []), { vendor: "", shop_id: state.form.source_shop_id || "", conditions: [] }];
                 render();
               },
             }),

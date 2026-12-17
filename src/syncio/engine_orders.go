@@ -316,7 +316,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			for _, li := range o.LineItems {
 				if productByVariant != nil {
 					mark := productByVariant[li.VariantID]
-					if !destinationOwnsProduct(conn, destID, mark.vendor, mark.tags) {
+					if !destinationOwnsProduct(conn, destID, mark.vendor) {
 						label := li.SKU
 						if label == "" {
 							label = li.Title

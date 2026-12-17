@@ -12,6 +12,8 @@ import (
 
 func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 	var createdSKU string
+	var createdVendor string
+	var createdTags string
 	var setVariant string
 	var forwardedSKU string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +32,7 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 					{ID: 1, Title: "Owned", Vendor: "Frei Wild", Variants: []ShopifyVariant{{ID: 11, SKU: "OWN", Price: "5", InventoryQuantity: 4}}},
 					{ID: 2, Title: "Kept", Vendor: "FFHead", Variants: []ShopifyVariant{{ID: 12, SKU: "KEEP", Price: "5", InventoryQuantity: 9}}},
 					{ID: 5, Title: "Members", Vendor: "Club", Tags: "fwsc, members", Variants: []ShopifyVariant{{ID: 13, SKU: "MEM", Price: "5", InventoryQuantity: 2}}},
+					{ID: 6, Title: "Club", Vendor: "fwsc", Tags: "members", Variants: []ShopifyVariant{{ID: 14, SKU: "FWSC", Price: "5", InventoryQuantity: 3}}},
 				},
 			})
 		case r.URL.Path == "/api/products" && r.Method == http.MethodGet && r.URL.Query().Get("govel_shop_id") == "dest":
@@ -41,11 +44,15 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 			})
 		case r.URL.Path == "/api/products" && r.Method == http.MethodPost:
 			var body struct {
+				Vendor   string `json:"vendor"`
+				Tags     string `json:"tags"`
 				Variants []struct {
 					SKU string `json:"sku"`
 				} `json:"variants"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			createdVendor = body.Vendor
+			createdTags = body.Tags
 			if len(body.Variants) > 0 {
 				createdSKU = body.Variants[0].SKU
 			}
@@ -110,8 +117,10 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
 		}},
 		VendorShops: []VendorShop{
-			{Vendor: "Frei Wild", ShopID: "dest", TagRules: []string{"fwsc"}},
-			{Vendor: "Frei Wild Club", ShopID: "dest"},
+			{Vendor: "Frei Wild", ShopID: "dest"},
+			{Vendor: "fwsc", ShopID: "dest", Conditions: []TagCondition{{
+				Match: "vendor", Equals: "fwsc", ExtraTags: []string{"fwsc"},
+			}}},
 			{Vendor: "FFHead", ShopID: "src"},
 		},
 	})
@@ -124,13 +133,16 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.EqualFold(createdSKU, "MEM") {
-		t.Fatalf("members tag fwsc was not created, got %q", createdSKU)
+	if !strings.EqualFold(createdSKU, "FWSC") || !strings.EqualFold(createdVendor, "fwsc") || !strings.Contains(strings.ToLower(createdTags), "fwsc") {
+		t.Fatalf("fwsc import sku=%q vendor=%q tags=%q", createdSKU, createdVendor, createdTags)
 	}
 	owned := false
 	for _, act := range products.Actions {
 		if strings.EqualFold(act.MatchKey, "KEEP") && act.Action != "skip" {
 			t.Fatalf("source vendor was synced: %+v", act)
+		}
+		if strings.EqualFold(act.MatchKey, "MEM") && act.Action != "skip" {
+			t.Fatalf("a product tag assigned the shop: %+v", act)
 		}
 		if strings.EqualFold(act.MatchKey, "OWN") && act.Action == "update" {
 			owned = true

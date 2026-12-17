@@ -73,9 +73,9 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			connection_id uuid NOT NULL REFERENCES govel_syncio_connection(id) ON DELETE CASCADE,
 			vendor text NOT NULL,
 			shop_id uuid NOT NULL,
-			tag_rules jsonb NOT NULL DEFAULT '[]'
+			conditions jsonb NOT NULL DEFAULT '[]'
 		)`,
-		`ALTER TABLE govel_syncio_vendor_shop ADD COLUMN IF NOT EXISTS tag_rules jsonb NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE govel_syncio_vendor_shop ADD COLUMN IF NOT EXISTS conditions jsonb NOT NULL DEFAULT '[]'`,
 		`CREATE TABLE IF NOT EXISTS govel_syncio_attribute_toggle (
 			id uuid PRIMARY KEY,
 			connection_id uuid NOT NULL REFERENCES govel_syncio_connection(id) ON DELETE CASCADE,
@@ -357,18 +357,18 @@ func (s *Store) savePostgres() error {
 			if err != nil {
 				return err
 			}
-			rules := row.TagRules
-			if rules == nil {
-				rules = []string{}
+			conditions := row.Conditions
+			if conditions == nil {
+				conditions = []TagCondition{}
 			}
-			rawRules, err := json.Marshal(rules)
+			rawConditions, err := json.Marshal(conditions)
 			if err != nil {
 				return fmt.Errorf("insert vendor shop: %w", err)
 			}
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO govel_syncio_vendor_shop (id, connection_id, vendor, shop_id, tag_rules)
+				INSERT INTO govel_syncio_vendor_shop (id, connection_id, vendor, shop_id, conditions)
 				VALUES ($1,$2,$3,$4,$5::jsonb)`,
-				newID(), c.ID, row.Vendor, shopID, string(rawRules),
+				newID(), c.ID, row.Vendor, shopID, string(rawConditions),
 			); err != nil {
 				return fmt.Errorf("insert vendor shop: %w", err)
 			}
@@ -550,27 +550,27 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 	}
 	drows.Close()
 
-	vrows, err := s.db.QueryContext(ctx, `SELECT connection_id, vendor, shop_id, tag_rules FROM govel_syncio_vendor_shop`)
+	vrows, err := s.db.QueryContext(ctx, `SELECT connection_id, vendor, shop_id, conditions FROM govel_syncio_vendor_shop`)
 	if err != nil {
 		return err
 	}
 	for vrows.Next() {
 		var connID, vendor, shopID string
-		var rawRules []byte
-		if err := vrows.Scan(&connID, &vendor, &shopID, &rawRules); err != nil {
+		var rawConditions []byte
+		if err := vrows.Scan(&connID, &vendor, &shopID, &rawConditions); err != nil {
 			vrows.Close()
 			return err
 		}
-		var rules []string
-		if len(rawRules) > 0 {
-			if err := json.Unmarshal(rawRules, &rules); err != nil {
+		var conditions []TagCondition
+		if len(rawConditions) > 0 {
+			if err := json.Unmarshal(rawConditions, &conditions); err != nil {
 				vrows.Close()
-				return fmt.Errorf("vendor tag rules: %w", err)
+				return fmt.Errorf("vendor conditions: %w", err)
 			}
 		}
 		if c := byID[connID]; c != nil {
 			c.VendorShops = append(c.VendorShops, VendorShop{
-				Vendor: vendor, ShopID: govelShopID(shopID), TagRules: rules,
+				Vendor: vendor, ShopID: govelShopID(shopID), Conditions: conditions,
 			})
 		}
 	}
