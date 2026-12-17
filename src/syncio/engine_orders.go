@@ -174,7 +174,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		return nil, fmt.Errorf("connection not found")
 	}
 	res := &OrderForwardResult{
-		Notes: "dest paid/open orders → source CreateOrder (orders.write); skip when the source shop already has an order tagged with the destination order number; stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; link via govel_syncio_order_mapping + note_attributes",
+		Notes: "dest paid/open orders → source CreateOrder (orders.write); skip when the source shop already has an order tagged with the destination order number; on hold is not forwarded; Frei Wild → ffhead releases the hold when every line has warehouse stock and forwards only after that release; stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; link via govel_syncio_order_mapping + note_attributes",
 	}
 	if !conn.Enabled || !conn.OrderForwardingEnabled {
 		res.Notes = "order forwarding disabled on connection"
@@ -388,6 +388,17 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			}
 
 			shopID, locID, levels, stockErr := e.warehouseLevels(ctx, conn, destID, levelCache)
+			proceed, holdReason := e.holdReleaseDecision(ctx, conn, destID, shopHosts, o, levels, lineItems, stockErr, dryRun)
+			if !proceed {
+				action.Action = "skip"
+				action.Reason = holdReason
+				res.Skipped++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
+			if holdReason != "" {
+				action.Reason = holdReason
+			}
 			if stockErr != nil {
 				action.Action = "blocked"
 				if shopID == "" || locID == "" {
@@ -426,7 +437,11 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			res.Planned++
 			action.Action = "forward"
 			if omitNote != "" {
-				action.Reason = omitNote
+				if action.Reason != "" {
+					action.Reason = action.Reason + "; " + omitNote
+				} else {
+					action.Reason = omitNote
+				}
 			}
 			note := strings.TrimSpace(o.Note)
 			fwdNote := fmt.Sprintf("Syncio forward from dest order %s (%s shop %s)", o.Name, destOrderID, destID)
