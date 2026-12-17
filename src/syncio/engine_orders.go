@@ -58,12 +58,7 @@ func destVariantToSource(mappings []ProductMapping) map[string]string {
 }
 
 func isPaidFinancial(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "paid", "partially_paid":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(status), "paid")
 }
 
 type warehouseLevels struct {
@@ -204,11 +199,6 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		if err != nil {
 			return nil, fmt.Errorf("list dest orders %s: %w", destID, err)
 		}
-		partial, err := e.Shopify.ListAllOrders(ctx, destID, "open", "partially_paid")
-		if err != nil {
-			return nil, fmt.Errorf("list dest partial orders %s: %w", destID, err)
-		}
-		orders = append(orders, partial...)
 
 		variantMap := destVariantToSource(e.Store.ListMappings(conn.ID, destID))
 		levelCache := map[string]warehouseLevels{}
@@ -244,7 +234,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			}
 			if !isPaidFinancial(o.FinancialStatus) {
 				action.Action = "skip"
-				action.Reason = "financial_status not paid/partially_paid"
+				action.Reason = "financial_status not paid"
 				res.Skipped++
 				res.Actions = append(res.Actions, action)
 				continue
