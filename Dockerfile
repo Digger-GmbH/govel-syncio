@@ -11,7 +11,10 @@ RUN if [ -f go.mod ]; then go mod download; fi
 COPY . .
 
 ENV CGO_ENABLED=0
-RUN go build -ldflags="-s -w" -o /src/govel-syncio ./src
+# TARGETARCH is set by the Homelab Kaniko job so arm64 is cross-compiled
+# on the amd64 master. Unset, the builder's own arch is used.
+ARG TARGETARCH
+RUN arch="${TARGETARCH:-$(go env GOARCH)}"; CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags="-s -w" -o /src/govel-syncio ./src
 
 FROM alpine:latest
 
