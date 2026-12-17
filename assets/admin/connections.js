@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.17";
+import { createApi, el } from "./api.js?v=0.3.18";
 
 const emptyForm = () => ({
   name: "",
@@ -276,6 +276,14 @@ export function mount(root, { apiBase, onBack } = {}) {
     }
   }
 
+  function jobNotice(kind, res) {
+    const text = `${kind} → ${JSON.stringify(res)}`;
+    if (/<!doctype|<!--\[if lt ie 7\]>/i.test(text)) {
+      return `${kind} → the response contained an HTML page instead of a result`;
+    }
+    return text.length > 280 ? `${text.slice(0, 280)}…` : text;
+  }
+
   async function runJob(kind, dryRun) {
     if (!state.selectedId) {
       state.error = "Select or save a connection first";
@@ -291,7 +299,7 @@ export function mount(root, { apiBase, onBack } = {}) {
       else if (kind === "products") res = await api.syncProducts({ connection_id: state.selectedId, dry_run: dryRun });
       else if (kind === "forward") res = await api.forwardOrders({ connection_id: state.selectedId, dry_run: dryRun });
       else res = await api.syncFulfillments({ connection_id: state.selectedId, dry_run: dryRun });
-      state.notice = `${kind} → ${JSON.stringify(res)}`;
+      state.notice = jobNotice(kind, res);
     } catch (e) {
       state.error = e.message;
     }

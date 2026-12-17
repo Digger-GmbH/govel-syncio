@@ -46,7 +46,13 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 	if strings.Contains(connEntry, "registerGovelComponent") && strings.Contains(connEntry, "registerGovelComponent(") {
 		t.Fatal("connections entry must not register as a React component")
 	}
-	for _, needle := range []string{`"/intra/"`, `headers["X-CSRF-Token"]`, "raw.trim().slice(0, 240)"} {
+	for _, needle := range []string{
+		`"/intra/"`,
+		`headers["X-CSRF-Token"]`,
+		"raw.trim().slice(0, 240)",
+		"the response was an HTML page, not a JSON result",
+		`cur.status !== "running"`,
+	} {
 		if !strings.Contains(apiJS, needle) {
 			t.Fatalf("api.js missing %s", needle)
 		}
@@ -56,7 +62,7 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		`"entryFunction": "mountSyncioConnections"`,
 		`"entryFunction": "mountSyncioDashboard"`,
 		`syncio-dashboard-entry.js?v=`,
-		`connections-entry.js?v=0.3.17`,
+		`connections-entry.js?v=0.3.18`,
 	} {
 		if !strings.Contains(manifest, needle) {
 			t.Fatalf("manifest missing %s", needle)
@@ -124,8 +130,8 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 	}
 	for _, path := range []string{"connections-entry.js", "syncio-dashboard-entry.js"} {
 		entryJS := readAsset(t, filepath.Join(root, "assets/admin", path))
-		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.17"`) {
-			t.Fatalf("%s asset query is not cache-busted at 0.3.17", path)
+		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.18"`) {
+			t.Fatalf("%s asset query is not cache-busted at 0.3.18", path)
 		}
 		if !strings.Contains(entryJS, "(function (global)") {
 			t.Fatalf("%s is not a classic IIFE", path)
