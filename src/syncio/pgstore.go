@@ -138,6 +138,7 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 		`ALTER TABLE govel_syncio_connection_destination ADD COLUMN IF NOT EXISTS transfer_window_end text`,
 		`ALTER TABLE govel_syncio_connection_destination ADD COLUMN IF NOT EXISTS transfer_window_tz text`,
 		`ALTER TABLE govel_syncio_order_mapping ADD COLUMN IF NOT EXISTS dest_in_progress boolean NOT NULL DEFAULT false`,
+		`ALTER TABLE govel_syncio_order_mapping ADD COLUMN IF NOT EXISTS partial_fulfillments text`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS order_forwarding_enabled boolean NOT NULL DEFAULT false`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS conflict_policy text NOT NULL DEFAULT 'newest'`,
 		`ALTER TABLE govel_syncio_connection ADD COLUMN IF NOT EXISTS warehouse_shop_id text`,
@@ -445,11 +446,11 @@ func (s *Store) savePostgres() error {
 			INSERT INTO govel_syncio_order_mapping (
 				id, connection_id, destination_shop_id, dest_order_id, dest_order_name,
 				source_order_id, source_order_name, last_tracking_number, last_fulfillment_sync,
-				dest_in_progress, created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+				dest_in_progress, partial_fulfillments, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 			id, m.ConnectionID, destShopID, m.DestOrderID, nullString(m.DestOrderName),
 			nullString(m.SourceOrderID), nullString(m.SourceOrderName), nullString(m.LastTrackingNumber), nullTime(m.LastFulfillmentSync),
-			m.DestInProgress, m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
+			m.DestInProgress, nullString(m.PartialFulfillments), m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
 		); err != nil {
 			return fmt.Errorf("insert order mapping: %w", err)
 		}
@@ -687,18 +688,18 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 	orows, err := s.db.QueryContext(ctx, `
 		SELECT id, connection_id, destination_shop_id, dest_order_id, dest_order_name,
 			source_order_id, source_order_name, last_tracking_number, last_fulfillment_sync,
-			dest_in_progress, created_at, updated_at
+			dest_in_progress, partial_fulfillments, created_at, updated_at
 		FROM govel_syncio_order_mapping`)
 	if err != nil {
 		return err
 	}
 	for orows.Next() {
 		var m OrderMapping
-		var destName, srcID, srcName, track sql.NullString
+		var destName, srcID, srcName, track, partials sql.NullString
 		var ful sql.NullTime
 		if err := orows.Scan(
 			&m.ID, &m.ConnectionID, &m.DestinationShopID, &m.DestOrderID, &destName,
-			&srcID, &srcName, &track, &ful, &m.DestInProgress, &m.CreatedAt, &m.UpdatedAt,
+			&srcID, &srcName, &track, &ful, &m.DestInProgress, &partials, &m.CreatedAt, &m.UpdatedAt,
 		); err != nil {
 			orows.Close()
 			return err
@@ -708,6 +709,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 		m.SourceOrderID = srcID.String
 		m.SourceOrderName = srcName.String
 		m.LastTrackingNumber = track.String
+		m.PartialFulfillments = partials.String
 		if ful.Valid {
 			t := ful.Time.UTC()
 			m.LastFulfillmentSync = &t

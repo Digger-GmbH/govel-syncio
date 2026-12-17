@@ -14,7 +14,7 @@ type OrderForwardAction struct {
 	DestOrderName     string `json:"dest_order_name,omitempty"`
 	SourceOrderID     string `json:"source_order_id,omitempty"`
 	SourceOrderName   string `json:"source_order_name,omitempty"`
-	Action            string `json:"action"` // forward | skip | blocked
+	Action            string `json:"action"` // forward | partial | skip | blocked
 	Reason            string `json:"reason,omitempty"`
 }
 
@@ -23,6 +23,7 @@ type OrderForwardResult struct {
 	Applied int32                `json:"applied"`
 	Skipped int32                `json:"skipped"`
 	Blocked int32                `json:"blocked"`
+	Partial int32                `json:"partial,omitempty"`
 	Actions []OrderForwardAction `json:"actions"`
 	Notes   string               `json:"notes"`
 }
@@ -174,7 +175,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		return nil, fmt.Errorf("connection not found")
 	}
 	res := &OrderForwardResult{
-		Notes: "dest paid/open orders → source CreateOrder (orders.write); skip when the source shop already has an order tagged with the destination order number; on hold is not forwarded; Frei Wild → ffhead releases the hold when every line has warehouse stock and forwards only after that release; stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; link via govel_syncio_order_mapping + note_attributes",
+		Notes: "dest paid/open orders → source CreateOrder (orders.write); skip when the source shop already has an order tagged with the destination order number; on hold is not forwarded; Frei Wild → ffhead releases the hold when every line has warehouse stock and forwards only after that release; stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; Frei Wild → ffhead later sends every missing SKU as one new order and fulfills those items on the original ffhead order; link via govel_syncio_order_mapping + note_attributes",
 	}
 	if !conn.Enabled || !conn.OrderForwardingEnabled {
 		res.Notes = "order forwarding disabled on connection"
@@ -185,10 +186,11 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			return nil, err
 		}
 	}
-	sourceByNumber, err := e.sourceOrdersByNumberTag(ctx, conn.SourceShopID)
+	sourceOrders, err := e.Shopify.ListAllOrders(ctx, conn.SourceShopID, "any", "")
 	if err != nil {
 		return nil, fmt.Errorf("list source orders for cutover tags: %w", err)
 	}
+	sourceByNumber := indexOrdersByNumberTag(sourceOrders)
 	shopHosts := map[string]string{}
 	if shops, shopErr := e.Shopify.ListShops(ctx); shopErr == nil {
 		shopHosts = shopHostsByID(shops)
@@ -419,8 +421,9 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				continue
 			}
 			lineItems = kept
-			// Skip-line: in-stock lines are forwarded and the mapping is create-once,
-			// so omitted lines are not retried later. They stay on the source note.
+			// Skip-line: in-stock lines are forwarded on this order. The mapping stays
+			// create-once, so a later Frei Wild → ffhead pass sends every omitted
+			// SKU together on one new order and fulfills those items on this one.
 			omitNote := ""
 			if len(omittedVendor) > 0 {
 				omitNote = "vendor not assigned to this shop: " + strings.Join(omittedVendor, ", ")
@@ -503,6 +506,9 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			}
 			res.Applied++
 			res.Actions = append(res.Actions, action)
+		}
+		if err := e.transferPartialOrders(ctx, conn, destID, shopHosts, sourceOrders, levelCache, dryRun, res); err != nil {
+			return nil, err
 		}
 	}
 	return res, nil
@@ -693,6 +699,11 @@ func (e *Engine) sourceOrdersByNumberTag(ctx context.Context, sourceShopID strin
 func indexOrdersByNumberTag(orders []ShopifyOrder) map[string]ShopifyOrder {
 	out := map[string]ShopifyOrder{}
 	for _, o := range orders {
+		// A follow-up order for one missing line also carries the destination
+		// order number in its note. It must not replace the original ffhead order.
+		if isPartialFollowUp(o) {
+			continue
+		}
 		for _, tag := range splitOrderTags(o.Tags) {
 			key := orderNumberKey(tag)
 			if key == "" {

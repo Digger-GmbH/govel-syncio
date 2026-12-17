@@ -1016,6 +1016,23 @@ func (c *ShopifyClient) MarkOrderInProgress(ctx context.Context, govelShopID str
 	return c.doJSON(ctx, http.MethodPost, path, nil, body, nil)
 }
 
+// FulfillLine is one variant quantity to fulfill on an existing order.
+type FulfillLine struct {
+	VariantID int64 `json:"variant_id"`
+	Quantity  int32 `json:"quantity"`
+}
+
+// FulfillOrderLines calls POST /api/orders/{id}/fulfill-lines and fulfills only
+// those variant quantities on the original order.
+func (c *ShopifyClient) FulfillOrderLines(ctx context.Context, govelShopID string, orderID int64, lines []FulfillLine) error {
+	body := map[string]any{
+		"govel_shop_id": govelShopID,
+		"lines":         lines,
+	}
+	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/fulfill-lines"
+	return c.doJSON(ctx, http.MethodPost, path, nil, body, nil)
+}
+
 // CreateFulfillment calls POST /api/orders/{id}/fulfillments (orders.fulfillment_write).
 func (c *ShopifyClient) CreateFulfillment(ctx context.Context, govelShopID string, orderID int64, in CreateFulfillmentInput) (*ShopifyFulfillment, error) {
 	body := map[string]any{
