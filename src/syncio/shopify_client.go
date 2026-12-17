@@ -1049,3 +1049,33 @@ func (c *ShopifyClient) UpdateFulfillmentTracking(ctx context.Context, govelShop
 	}
 	return &out, nil
 }
+
+// OrderHoldState is the fulfillment-order hold view from govel-shopify.
+type OrderHoldState struct {
+	OrderID int64 `json:"order_id"`
+	OnHold  bool  `json:"on_hold"`
+}
+
+// ListOrderHolds calls GET /api/orders/{id}/holds.
+func (c *ShopifyClient) ListOrderHolds(ctx context.Context, govelShopID string, orderID int64) (OrderHoldState, error) {
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/holds"
+	var out OrderHoldState
+	err := c.doJSON(ctx, http.MethodGet, path, q, nil, &out)
+	return out, err
+}
+
+// ReleaseOrderHold calls POST /api/orders/{id}/release-hold.
+// Released is how many fulfillment orders left on_hold.
+func (c *ShopifyClient) ReleaseOrderHold(ctx context.Context, govelShopID string, orderID int64) (int, error) {
+	body := map[string]any{"govel_shop_id": govelShopID}
+	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/release-hold"
+	var out struct {
+		Released int `json:"released"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, body, &out); err != nil {
+		return 0, err
+	}
+	return out.Released, nil
+}
