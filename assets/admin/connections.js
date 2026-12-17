@@ -572,7 +572,7 @@ export function mount(root, { apiBase, onBack } = {}) {
             el("label", { text: "Vendor ownership" }),
             el("p", {
               className: "hint",
-              text: "The source shop keeps every product whose vendor is not assigned. A shop can own several vendors. A condition does not choose the shop. On import it adds extra tags when the product field matches. Vendor fwsc with extra tag fwsc tags those products fwsc.",
+              text: "The source shop keeps every product whose vendor is not assigned. A shop can own several vendors. A condition does not choose the shop. On import it adds the extra tags configured for that condition.",
             }),
             ...(state.form.vendor_shops || []).map((row, index) =>
               el("div", { className: "vendor-row" }, [
@@ -618,7 +618,7 @@ export function mount(root, { apiBase, onBack } = {}) {
                     el("span", { text: "equals" }),
                     el("input", {
                       value: cond.equals || "",
-                      placeholder: "fwsc",
+                      placeholder: "Value",
                       onInput: (e) => {
                         const next = [...(state.form.vendor_shops || [])];
                         const conditions = [...(next[index].conditions || [])];
@@ -629,7 +629,7 @@ export function mount(root, { apiBase, onBack } = {}) {
                     }),
                     el("input", {
                       value: cond.extra_tags_text || "",
-                      placeholder: "Extra tags, e.g. fwsc",
+                      placeholder: "Extra tags",
                       onInput: (e) => {
                         const next = [...(state.form.vendor_shops || [])];
                         const conditions = [...(next[index].conditions || [])];

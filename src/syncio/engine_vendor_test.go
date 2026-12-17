@@ -29,17 +29,17 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 		case r.URL.Path == "/api/products" && r.Method == http.MethodGet && r.URL.Query().Get("govel_shop_id") == "src":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"products": []ShopifyProduct{
-					{ID: 1, Title: "Owned", Vendor: "Frei Wild", Variants: []ShopifyVariant{{ID: 11, SKU: "OWN", Price: "5", InventoryQuantity: 4}}},
-					{ID: 2, Title: "Kept", Vendor: "FFHead", Variants: []ShopifyVariant{{ID: 12, SKU: "KEEP", Price: "5", InventoryQuantity: 9}}},
-					{ID: 5, Title: "Members", Vendor: "Club", Tags: "fwsc, members", Variants: []ShopifyVariant{{ID: 13, SKU: "MEM", Price: "5", InventoryQuantity: 2}}},
-					{ID: 6, Title: "Club", Vendor: "fwsc", Tags: "members", Variants: []ShopifyVariant{{ID: 14, SKU: "FWSC", Price: "5", InventoryQuantity: 3}}},
+					{ID: 1, Title: "Owned", Vendor: "Alpha", Variants: []ShopifyVariant{{ID: 11, SKU: "OWN", Price: "5", InventoryQuantity: 4}}},
+					{ID: 2, Title: "Kept", Vendor: "Source", Variants: []ShopifyVariant{{ID: 12, SKU: "KEEP", Price: "5", InventoryQuantity: 9}}},
+					{ID: 5, Title: "Other", Vendor: "Other", Tags: "club, members", Variants: []ShopifyVariant{{ID: 13, SKU: "MEM", Price: "5", InventoryQuantity: 2}}},
+					{ID: 6, Title: "Tagged", Vendor: "Beta", Tags: "members", Variants: []ShopifyVariant{{ID: 14, SKU: "NEW", Price: "5", InventoryQuantity: 3}}},
 				},
 			})
 		case r.URL.Path == "/api/products" && r.Method == http.MethodGet && r.URL.Query().Get("govel_shop_id") == "dest":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"products": []ShopifyProduct{
-					{ID: 3, Title: "Owned", Vendor: "Frei Wild", Variants: []ShopifyVariant{{ID: 22, SKU: "OWN", InventoryQuantity: 1}}},
-					{ID: 4, Title: "Kept", Vendor: "FFHead", Variants: []ShopifyVariant{{ID: 23, SKU: "KEEP", InventoryQuantity: 1}}},
+					{ID: 3, Title: "Owned", Vendor: "Alpha", Variants: []ShopifyVariant{{ID: 22, SKU: "OWN", InventoryQuantity: 1}}},
+					{ID: 4, Title: "Kept", Vendor: "Source", Variants: []ShopifyVariant{{ID: 23, SKU: "KEEP", InventoryQuantity: 1}}},
 				},
 			})
 		case r.URL.Path == "/api/products" && r.Method == http.MethodPost:
@@ -117,11 +117,11 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
 		}},
 		VendorShops: []VendorShop{
-			{Vendor: "Frei Wild", ShopID: "dest"},
-			{Vendor: "fwsc", ShopID: "dest", Conditions: []TagCondition{{
-				Match: "vendor", Equals: "fwsc", ExtraTags: []string{"fwsc"},
+			{Vendor: "Alpha", ShopID: "dest"},
+			{Vendor: "Beta", ShopID: "dest", Conditions: []TagCondition{{
+				Match: "vendor", Equals: "Beta", ExtraTags: []string{"season"},
 			}}},
-			{Vendor: "FFHead", ShopID: "src"},
+			{Vendor: "Source", ShopID: "src"},
 		},
 	})
 	if err != nil {
@@ -133,8 +133,8 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.EqualFold(createdSKU, "FWSC") || !strings.EqualFold(createdVendor, "fwsc") || !strings.Contains(strings.ToLower(createdTags), "fwsc") {
-		t.Fatalf("fwsc import sku=%q vendor=%q tags=%q", createdSKU, createdVendor, createdTags)
+	if !strings.EqualFold(createdSKU, "NEW") || !strings.EqualFold(createdVendor, "Beta") || !strings.Contains(strings.ToLower(createdTags), "season") {
+		t.Fatalf("import sku=%q vendor=%q tags=%q", createdSKU, createdVendor, createdTags)
 	}
 	owned := false
 	for _, act := range products.Actions {

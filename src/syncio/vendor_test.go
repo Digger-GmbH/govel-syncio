@@ -5,40 +5,40 @@ import "testing"
 func TestDestinationOwnsOnlyAssignedVendor(t *testing.T) {
 	conn := Connection{
 		SourceShopID:       "src",
-		DestinationShopIDs: []string{"frei"},
+		DestinationShopIDs: []string{"dest"},
 		VendorShops: []VendorShop{
-			{Vendor: "Frei Wild", ShopID: "frei"},
-			{Vendor: "FFHead", ShopID: "src"},
+			{Vendor: "Alpha", ShopID: "dest"},
+			{Vendor: "Source", ShopID: "src"},
 		},
 	}
-	if !destinationOwnsProduct(conn, "frei", "frei wild") {
+	if !destinationOwnsProduct(conn, "dest", "alpha") {
 		t.Fatal("destination should receive its vendor")
 	}
-	if destinationOwnsProduct(conn, "frei", "FFHead") {
+	if destinationOwnsProduct(conn, "dest", "Source") {
 		t.Fatal("source-owned vendor must stay off the destination")
 	}
-	if destinationOwnsProduct(conn, "frei", "Other") {
+	if destinationOwnsProduct(conn, "dest", "Other") {
 		t.Fatal("unassigned vendor must stay on the source")
 	}
-	if destinationOwnsProduct(conn, "frei", "") {
+	if destinationOwnsProduct(conn, "dest", "") {
 		t.Fatal("blank vendor is not assigned")
 	}
-	got := VendorsForShop(conn, "frei")
-	if len(got) != 1 || got[0] != "Frei Wild" {
-		t.Fatalf("frei vendors %v", got)
+	got := VendorsForShop(conn, "dest")
+	if len(got) != 1 || got[0] != "Alpha" {
+		t.Fatalf("dest vendors %v", got)
 	}
 }
 
 func TestShopListsSeveralVendorsAndImportTags(t *testing.T) {
 	conn := Connection{
-		SourceShopID:       "ffhead",
-		DestinationShopIDs: []string{"frei"},
+		SourceShopID:       "src",
+		DestinationShopIDs: []string{"dest"},
 		VendorShops: []VendorShop{
-			{Vendor: "Frei Wild", ShopID: "frei"},
+			{Vendor: "Alpha", ShopID: "dest"},
 			{
-				Vendor: "fwsc", ShopID: "frei",
+				Vendor: "Beta", ShopID: "dest",
 				Conditions: []TagCondition{{
-					Match: "vendor", Equals: "fwsc", ExtraTags: []string{"fwsc"},
+					Match: "vendor", Equals: "Beta", ExtraTags: []string{"season"},
 				}},
 			},
 		},
@@ -47,42 +47,43 @@ func TestShopListsSeveralVendorsAndImportTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := VendorsForShop(conn, "frei")
-	if len(got) != 2 || got[0] != "Frei Wild" || got[1] != "fwsc" {
+	got := VendorsForShop(conn, "dest")
+	if len(got) != 2 || got[0] != "Alpha" || got[1] != "Beta" {
 		t.Fatalf("vendors %v", got)
 	}
-	if !destinationOwnsProduct(conn, "frei", "fwsc") {
-		t.Fatal("vendor fwsc should belong to Frei Wild")
+	if !destinationOwnsProduct(conn, "dest", "Beta") {
+		t.Fatal("the second vendor should belong to the destination")
 	}
-	if destinationOwnsProduct(conn, "frei", "Club") {
+	if destinationOwnsProduct(conn, "dest", "Club") {
 		t.Fatal("a product tag must not assign the shop")
 	}
-	if destinationOwnsProduct(conn, "frei", "Other Band") {
-		t.Fatal("unassigned product must stay on ffhead")
+	if destinationOwnsProduct(conn, "dest", "Other Band") {
+		t.Fatal("unassigned product must stay on the source")
 	}
-	if len(VendorsForShop(conn, "ffhead")) != 0 {
-		t.Fatal("ffhead has no vendor rows; it keeps what is not assigned")
+	if len(VendorsForShop(conn, "src")) != 0 {
+		t.Fatal("the source has no vendor rows; it keeps what is not assigned")
 	}
-	if tags := importTags(conn, "fwsc", "members"); tags != "members, fwsc" {
+	if tags := importTags(conn, "Beta", "members"); tags != "members, season" {
 		t.Fatalf("import tags %q", tags)
 	}
-	if tags := importTags(conn, "fwsc", "FWSC, members"); tags != "FWSC, members" {
+	if tags := importTags(conn, "Beta", "Season, members"); tags != "Season, members" {
 		t.Fatalf("duplicate tag %q", tags)
 	}
-	if tags := importTags(conn, "Frei Wild", ""); tags != "" {
+	if tags := importTags(conn, "Alpha", ""); tags != "" {
 		t.Fatalf("vendor without a condition was tagged %q", tags)
 	}
-	if len(conn.VendorShops[1].Conditions) != 1 || len(conn.VendorShops[1].Conditions[0].ExtraTags) != 1 || conn.VendorShops[1].Conditions[0].ExtraTags[0] != "fwsc" {
-		t.Fatalf("condition %#v", conn.VendorShops[1].Conditions)
+	cond := conn.VendorShops[1].Conditions
+	if len(cond) != 1 || len(cond[0].ExtraTags) != 1 || cond[0].ExtraTags[0] != "season" {
+		t.Fatalf("condition %#v", cond)
 	}
 }
 
 func TestEmptyVendorMapDoesNotCopyNamedVendors(t *testing.T) {
-	conn := Connection{SourceShopID: "src", DestinationShopIDs: []string{"frei"}}
-	if destinationOwnsProduct(conn, "frei", "Frei Wild") {
+	conn := Connection{SourceShopID: "src", DestinationShopIDs: []string{"dest"}}
+	if destinationOwnsProduct(conn, "dest", "Alpha") {
 		t.Fatal("named vendor without a row must not be copied")
 	}
-	if !destinationOwnsProduct(conn, "frei", "") {
+	if !destinationOwnsProduct(conn, "dest", "") {
 		t.Fatal("blank vendor stays matchable until ownership is set")
 	}
 }
@@ -90,9 +91,9 @@ func TestEmptyVendorMapDoesNotCopyNamedVendors(t *testing.T) {
 func TestNormalizeVendorShopsRejectsDuplicateAndForeignShop(t *testing.T) {
 	_, err := normalizeVendorShops(Connection{
 		SourceShopID:       "src",
-		DestinationShopIDs: []string{"frei"},
+		DestinationShopIDs: []string{"dest"},
 		VendorShops: []VendorShop{
-			{Vendor: "Frei Wild", ShopID: "other"},
+			{Vendor: "Alpha", ShopID: "other"},
 		},
 	})
 	if err == nil {
@@ -100,10 +101,10 @@ func TestNormalizeVendorShopsRejectsDuplicateAndForeignShop(t *testing.T) {
 	}
 	_, err = normalizeVendorShops(Connection{
 		SourceShopID:       "src",
-		DestinationShopIDs: []string{"frei"},
+		DestinationShopIDs: []string{"dest"},
 		VendorShops: []VendorShop{
-			{Vendor: "Frei Wild", ShopID: "frei"},
-			{Vendor: "frei wild", ShopID: "src"},
+			{Vendor: "Alpha", ShopID: "dest"},
+			{Vendor: "alpha", ShopID: "src"},
 		},
 	})
 	if err == nil {
@@ -111,9 +112,9 @@ func TestNormalizeVendorShopsRejectsDuplicateAndForeignShop(t *testing.T) {
 	}
 	_, err = normalizeVendorShops(Connection{
 		SourceShopID:       "src",
-		DestinationShopIDs: []string{"frei"},
+		DestinationShopIDs: []string{"dest"},
 		VendorShops: []VendorShop{
-			{Vendor: "fwsc", ShopID: "frei", Conditions: []TagCondition{{Match: "tag", Equals: "fwsc", ExtraTags: []string{"fwsc"}}}},
+			{Vendor: "Beta", ShopID: "dest", Conditions: []TagCondition{{Match: "tag", Equals: "Beta", ExtraTags: []string{"season"}}}},
 		},
 	})
 	if err == nil {

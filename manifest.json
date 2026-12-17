@@ -180,7 +180,7 @@
             },
             { "name": "vendor", "type": "text", "nullable": false, "description": "Shopify product vendor. One shop owns every row with its shop_id, so it can list several vendors. One vendor still belongs to one shop. Matching ignores case and surrounding space." },
             { "name": "shop_id", "type": "uuid", "nullable": false, "description": "govel shop that owns this vendor. The source shop keeps every product whose vendor matches no row. A destination receives a product only when its vendor is assigned to that shop." },
-            { "name": "conditions", "type": "jsonb", "nullable": false, "default": "'[]'", "description": "JSON array of import conditions. Each object is {match, equals, extra_tags}. extra_tags is the string array applied when the product field named by match equals the value. Vendor fwsc uses {\"match\":\"vendor\",\"equals\":\"fwsc\",\"extra_tags\":[\"fwsc\"]}. A condition does not choose the shop." }
+            { "name": "conditions", "type": "jsonb", "nullable": false, "default": "'[]'", "description": "JSON array of import conditions. Each object is {match, equals, extra_tags}. extra_tags is the string array applied when the product field named by match equals the value. A condition does not choose the shop. No vendor or tag is seeded." }
           ],
           "primaryKey": { "columns": ["id"], "name": "govel_syncio_vendor_shop__id__pk" },
           "indexes": [

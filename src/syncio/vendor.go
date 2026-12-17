@@ -17,8 +17,7 @@ type VendorShop struct {
 
 // TagCondition is one import rule stored on a vendor row.
 // Match names the product field. Equals is the value that field must have.
-// ExtraTags is the list applied when the condition matches. The example
-// vendor fwsc stores match "vendor", equals "fwsc", extra_tags ["fwsc"].
+// ExtraTags is the list applied when the condition matches. No vendor or tag is seeded.
 type TagCondition struct {
 	Match     string   `json:"match"`
 	Equals    string   `json:"equals"`
