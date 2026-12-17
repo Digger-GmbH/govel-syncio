@@ -107,6 +107,20 @@ export function createApi(apiBase = "") {
       request("/api/jobs/sync-fulfillments", { method: "POST", body: JSON.stringify(body) }),
     listOrderMappings: (connectionId) =>
       request(`/api/order-mappings?connection_id=${encodeURIComponent(connectionId || "")}`),
+    listProducts: (connectionId, destinationShopId) =>
+      request(
+        `/api/products?connection_id=${encodeURIComponent(connectionId || "")}&destination_shop_id=${encodeURIComponent(destinationShopId || "")}`
+      ),
+    mapOneProduct: (body) =>
+      request("/api/products/map", { method: "POST", body: JSON.stringify(body) }),
+    syncOneProduct: (body) =>
+      request("/api/products/sync", { method: "POST", body: JSON.stringify(body) }),
+    checkVendorMapping: (body) =>
+      request("/api/products/vendor-check", { method: "POST", body: JSON.stringify(body) }),
+    mapVendor: (body) =>
+      request("/api/products/vendor-map", { method: "POST", body: JSON.stringify(body) }),
+    syncVendor: (body) =>
+      request("/api/products/vendor-sync", { method: "POST", body: JSON.stringify(body) }),
   };
 }
 

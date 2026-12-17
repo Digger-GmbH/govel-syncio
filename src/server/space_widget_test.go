@@ -56,11 +56,37 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		`"entryFunction": "mountSyncioConnections"`,
 		`"entryFunction": "mountSyncioDashboard"`,
 		`syncio-dashboard-entry.js?v=`,
-		`connections-entry.js?v=0.3.15`,
+		`connections-entry.js?v=0.3.16`,
 	} {
 		if !strings.Contains(manifest, needle) {
 			t.Fatalf("manifest missing %s", needle)
 		}
+	}
+	dashJS := readAsset(t, filepath.Join(root, "assets/admin/syncio-dashboard.js"))
+	if !strings.Contains(dashJS, `mountProductList`) || !strings.Contains(dashJS, "Product list") {
+		t.Fatal("dashboard does not open the product list")
+	}
+	productsJS := readAsset(t, filepath.Join(root, "assets/admin/products.js"))
+	for _, needle := range []string{
+		"Check mapping",
+		"Map vendor",
+		"Sync vendor",
+		"mapOneProduct",
+		"syncOneProduct",
+		"checkVendorMapping",
+		"bulkReady",
+		"sync_status",
+		"product.mapping",
+	} {
+		if !strings.Contains(productsJS, needle) {
+			t.Fatalf("products.js missing %s", needle)
+		}
+	}
+	if strings.Contains(productsJS, "/api/jobs/sync-products") || strings.Contains(productsJS, "/api/jobs/map-products") {
+		t.Fatal("product list calls the catalog-wide sync")
+	}
+	if strings.Contains(productsJS, "Add vendor") {
+		t.Fatal("product list edits the vendor dropdown")
 	}
 	connJS := readAsset(t, filepath.Join(root, "assets/admin/connections.js"))
 	for _, needle := range []string{
@@ -77,6 +103,8 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		"listVendors",
 		"vendorOptionValues",
 		"Select a source shop first",
+		"Add vendor",
+		"vendor-row",
 	} {
 		if !strings.Contains(connJS, needle) {
 			t.Fatalf("connections.js missing %s", needle)
@@ -96,8 +124,8 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 	}
 	for _, path := range []string{"connections-entry.js", "syncio-dashboard-entry.js"} {
 		entryJS := readAsset(t, filepath.Join(root, "assets/admin", path))
-		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.15"`) {
-			t.Fatalf("%s asset query is not cache-busted at 0.3.15", path)
+		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.16"`) {
+			t.Fatalf("%s asset query is not cache-busted at 0.3.16", path)
 		}
 		if !strings.Contains(entryJS, "(function (global)") {
 			t.Fatalf("%s is not a classic IIFE", path)

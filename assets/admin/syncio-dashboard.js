@@ -2,7 +2,8 @@
  * Syncio Space dashboard — connections overview, mapping counts, run-sync actions.
  * Mounted by syncio-dashboard-entry.js (IIFE) for Govel DashboardRenderer.
  */
-import { createApi, el, formatTs } from "./api.js?v=0.3.15";
+import { createApi, el, formatTs } from "./api.js?v=0.3.16";
+import { mount as mountProductList } from "./products.js?v=0.3.16";
 
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
 
@@ -271,6 +272,7 @@ export function mount(root, { apiBase, onOpenConnections } = {}) {
       ]),
       cursorLine(c),
       el("div", { className: "sx-actions" }, [
+        actionBtn("Product list", () => openProductList(c), false),
         actionBtn("Map SKU", () => runJob(c.id, "map", false), busy("map")),
         actionBtn("Inventory", () => runJob(c.id, "inventory", false), busy("inventory")),
         actionBtn("Products", () => runJob(c.id, "products", false), busy("products")),
@@ -279,6 +281,15 @@ export function mount(root, { apiBase, onOpenConnections } = {}) {
         actionBtn("Inventory dry-run", () => runJob(c.id, "inventory", true), busy("inventory")),
       ]),
     ]);
+  }
+
+  function openProductList(connection) {
+    mountProductList(root, {
+      apiBase: resolvedBase,
+      connection,
+      shops: state.shops,
+      onBack: () => refresh(),
+    });
   }
 
   function actionBtn(label, onClick, isBusy) {
