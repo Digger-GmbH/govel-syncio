@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.7";
+import { createApi, el } from "./api.js?v=0.3.12";
 
 const emptyForm = () => ({
   name: "",
@@ -18,6 +18,7 @@ const emptyForm = () => ({
   match_by_sku: true,
   match_by_barcode: true,
   create_missing_products: false,
+  vendor_shops: [],
   attribute_toggles: {},
 });
 
@@ -131,10 +132,29 @@ export function mount(root, { apiBase, onBack } = {}) {
           transfer_window_tz: start ? String(row.tz || "Europe/Berlin").trim() : "",
         });
       }
+      const vendorShops = [];
+      for (const row of state.form.vendor_shops || []) {
+        const vendor = String((row && row.vendor) || "").trim();
+        const shopId = String((row && row.shop_id) || "").trim();
+        const conditions = [];
+        for (const cond of (row && row.conditions) || []) {
+          const match = String((cond && cond.match) || "").trim();
+          const equals = String((cond && cond.equals) || "").trim();
+          const extraTags = String((cond && cond.extra_tags_text) || "")
+            .split(",")
+            .map((part) => part.trim())
+            .filter(Boolean);
+          if (!match && !equals && extraTags.length === 0) continue;
+          conditions.push({ match: match || "vendor", equals, extra_tags: extraTags });
+        }
+        if (!vendor && !shopId && conditions.length === 0) continue;
+        vendorShops.push({ vendor, shop_id: shopId, conditions });
+      }
       const body = {
         ...rest,
         destination_shop_ids: destinationShopIds,
         destinations,
+        vendor_shops: vendorShops,
         location_links: locationLinksForSave(destinationShopIds, sourceLocationId, destLocations),
       };
       if (state.selectedId) body.id = state.selectedId;
@@ -191,6 +211,15 @@ export function mount(root, { apiBase, onBack } = {}) {
       match_by_sku: !!c.match_by_sku,
       match_by_barcode: !!c.match_by_barcode,
       create_missing_products: !!c.create_missing_products,
+      vendor_shops: (c.vendor_shops || []).map((row) => ({
+        vendor: (row && row.vendor) || "",
+        shop_id: (row && row.shop_id) || "",
+        conditions: (Array.isArray(row && row.conditions) ? row.conditions : []).map((cond) => ({
+          match: (cond && cond.match) || "vendor",
+          equals: (cond && cond.equals) || "",
+          extra_tags_text: Array.isArray(cond && cond.extra_tags) ? cond.extra_tags.join(", ") : "",
+        })),
+      })),
       attribute_toggles: { ...(c.attribute_toggles || {}) },
     };
     state.notice = "";
@@ -538,6 +567,115 @@ export function mount(root, { apiBase, onBack } = {}) {
                 }),
               ])
             )),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Vendor ownership" }),
+            el("p", {
+              className: "hint",
+              text: "The source shop keeps every product whose vendor is not assigned. A shop can own several vendors. A condition does not choose the shop. On import it adds the extra tags configured for that condition.",
+            }),
+            ...(state.form.vendor_shops || []).map((row, index) =>
+              el("div", { className: "vendor-row" }, [
+                el("div", { className: "dest-row" }, [
+                  el("input", {
+                    value: row.vendor || "",
+                    placeholder: "Vendor",
+                    onInput: (e) => {
+                      const next = [...(state.form.vendor_shops || [])];
+                      next[index] = { ...next[index], vendor: e.target.value };
+                      state.form.vendor_shops = next;
+                    },
+                  }),
+                  shopSelect(row.shop_id || "", (v) => {
+                    const next = [...(state.form.vendor_shops || [])];
+                    next[index] = { ...next[index], shop_id: v };
+                    state.form.vendor_shops = next;
+                  }, "Shop"),
+                  el("button", {
+                    type: "button",
+                    text: "Remove",
+                    onClick: () => {
+                      state.form.vendor_shops = (state.form.vendor_shops || []).filter((_, i) => i !== index);
+                      render();
+                    },
+                  }),
+                ]),
+                ...((row.conditions || []).map((cond, condIndex) =>
+                  el("div", { className: "dest-row" }, [
+                    el("span", { text: "When" }),
+                    el("select", {
+                      value: cond.match || "vendor",
+                      onChange: (e) => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        const conditions = [...(next[index].conditions || [])];
+                        conditions[condIndex] = { ...conditions[condIndex], match: e.target.value };
+                        next[index] = { ...next[index], conditions };
+                        state.form.vendor_shops = next;
+                      },
+                    }, [
+                      el("option", { value: "vendor", text: "vendor", selected: (cond.match || "vendor") === "vendor" ? "selected" : undefined }),
+                    ]),
+                    el("span", { text: "equals" }),
+                    el("input", {
+                      value: cond.equals || "",
+                      placeholder: "Value",
+                      onInput: (e) => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        const conditions = [...(next[index].conditions || [])];
+                        conditions[condIndex] = { ...conditions[condIndex], equals: e.target.value };
+                        next[index] = { ...next[index], conditions };
+                        state.form.vendor_shops = next;
+                      },
+                    }),
+                    el("input", {
+                      value: cond.extra_tags_text || "",
+                      placeholder: "Extra tags",
+                      onInput: (e) => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        const conditions = [...(next[index].conditions || [])];
+                        conditions[condIndex] = { ...conditions[condIndex], extra_tags_text: e.target.value };
+                        next[index] = { ...next[index], conditions };
+                        state.form.vendor_shops = next;
+                      },
+                    }),
+                    el("button", {
+                      type: "button",
+                      text: "Remove condition",
+                      onClick: () => {
+                        const next = [...(state.form.vendor_shops || [])];
+                        next[index] = {
+                          ...next[index],
+                          conditions: (next[index].conditions || []).filter((_, i) => i !== condIndex),
+                        };
+                        state.form.vendor_shops = next;
+                        render();
+                      },
+                    }),
+                  ])
+                )),
+                el("button", {
+                  type: "button",
+                  text: "Add condition",
+                  onClick: () => {
+                    const next = [...(state.form.vendor_shops || [])];
+                    next[index] = {
+                      ...next[index],
+                      conditions: [...(next[index].conditions || []), { match: "vendor", equals: next[index].vendor || "", extra_tags_text: "" }],
+                    };
+                    state.form.vendor_shops = next;
+                    render();
+                  },
+                }),
+              ])
+            ),
+            el("button", {
+              type: "button",
+              text: "Add vendor",
+              onClick: () => {
+                state.form.vendor_shops = [...(state.form.vendor_shops || []), { vendor: "", shop_id: state.form.source_shop_id || "", conditions: [] }];
+                render();
+              },
+            }),
           ]),
           el("div", { className: "form-row checks" }, [
             check("Enabled", state.form.enabled, (v) => { state.form.enabled = v; }),

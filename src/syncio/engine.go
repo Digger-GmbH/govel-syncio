@@ -231,6 +231,9 @@ func (e *Engine) mapProductsBySku(ctx context.Context, connectionID, destShopID 
 		seenSource := map[string]bool{}
 
 		for key, src := range srcIdx.match {
+			if !destinationOwnsProduct(conn, destID, src.Vendor) {
+				continue
+			}
 			kind, raw := splitIndexKey(key)
 			dest, ok := destIdx.match[key]
 			if !ok {
@@ -451,6 +454,14 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 				})
 				continue
 			}
+			if !destinationOwnsProduct(conn, destID, src.Vendor) {
+				res.Skipped++
+				res.Actions = append(res.Actions, ProductSyncAction{
+					MatchKey: m.MatchKey, DestinationShopID: destID,
+					Action: "skip", Reason: "vendor not assigned to this shop",
+				})
+				continue
+			}
 			for key, ref := range srcIdx.match {
 				if ref.VariantID == src.VariantID {
 					mappedKeys[key] = true
@@ -460,6 +471,9 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 				continue
 			}
 			attrs := buildAttributePayload(src, enabledAttrs)
+			if _, ok := attrs["tags"]; ok {
+				attrs["tags"] = importTags(conn, src.Vendor, src.Tags)
+			}
 			act := ProductSyncAction{
 				MatchKey: m.MatchKey, DestinationShopID: destID,
 				Action: "update", Attributes: enabledAttrs,
@@ -493,6 +507,15 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 		seenCreate := map[string]bool{}
 		for key, src := range srcIdx.match {
 			if mappedKeys[key] {
+				continue
+			}
+			if !destinationOwnsProduct(conn, destID, src.Vendor) {
+				res.Skipped++
+				_, raw := splitIndexKey(key)
+				res.Actions = append(res.Actions, ProductSyncAction{
+					MatchKey: raw, DestinationShopID: destID,
+					Action: "skip", Reason: "vendor not assigned to this shop",
+				})
 				continue
 			}
 			kind, raw := splitIndexKey(key)
@@ -544,7 +567,9 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 				res.Actions = append(res.Actions, act)
 				continue
 			}
-			created, err := e.Shopify.CreateProduct(ctx, destID, createInputFromRef(src, status, conn.AttributeToggles))
+			imported := src
+			imported.Tags = importTags(conn, src.Vendor, src.Tags)
+			created, err := e.Shopify.CreateProduct(ctx, destID, createInputFromRef(imported, status, conn.AttributeToggles))
 			if err != nil {
 				act.Action = "blocked"
 				act.Reason = err.Error()

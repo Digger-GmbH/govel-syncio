@@ -22,7 +22,7 @@ func TestLocationLinksArePerDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewritten := strings.Replace(string(conn), `from "./api.js?v=0.3.7"`, `from "./api.js"`, 1)
+	rewritten := strings.Replace(string(conn), `from "./api.js?v=0.3.12"`, `from "./api.js"`, 1)
 	if rewritten == string(conn) {
 		t.Fatal("connections.js import was not rewritten for the node check")
 	}

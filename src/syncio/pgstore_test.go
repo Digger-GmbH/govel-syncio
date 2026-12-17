@@ -20,6 +20,7 @@ func TestPostgresSaveWritesManifestTables(t *testing.T) {
 		"govel_syncio_sync_cursor",
 		"govel_syncio_location_map",
 		"govel_syncio_attribute_toggle",
+		"govel_syncio_vendor_shop",
 		"govel_syncio_connection_destination",
 		"govel_syncio_connection",
 	} {
@@ -81,6 +82,7 @@ func TestPostgresSaveWritesHyphenatedShopID(t *testing.T) {
 		"govel_syncio_sync_cursor",
 		"govel_syncio_location_map",
 		"govel_syncio_attribute_toggle",
+		"govel_syncio_vendor_shop",
 		"govel_syncio_connection_destination",
 		"govel_syncio_connection",
 	} {

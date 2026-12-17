@@ -76,6 +76,13 @@ func bothMatchFlagsOff(raw []byte) bool {
 	return probe.MatchBySKU != nil && probe.MatchByBarcode != nil && !*probe.MatchBySKU && !*probe.MatchByBarcode
 }
 
+func vendorShopsJSON(rows []syncio.VendorShop) []syncio.VendorShop {
+	if rows == nil {
+		return []syncio.VendorShop{}
+	}
+	return rows
+}
+
 func connJSON(c syncio.Connection) map[string]any {
 	toggles := c.AttributeToggles
 	if toggles == nil {
@@ -99,6 +106,7 @@ func connJSON(c syncio.Connection) map[string]any {
 		"match_by_sku":             c.MatchBySKU,
 		"match_by_barcode":         c.MatchByBarcode,
 		"create_missing_products":  c.CreateMissingProducts,
+		"vendor_shops":             vendorShopsJSON(c.VendorShops),
 		"attribute_toggles":        toggles,
 	}
 }
@@ -228,8 +236,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.7";
-const LOCAL = "/assets/admin/connections.js?v=0.3.7";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.12";
+const LOCAL = "/assets/admin/connections.js?v=0.3.12";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {
