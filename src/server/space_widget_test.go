@@ -56,7 +56,7 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		`"entryFunction": "mountSyncioConnections"`,
 		`"entryFunction": "mountSyncioDashboard"`,
 		`syncio-dashboard-entry.js?v=`,
-		`connections-entry.js?v=0.3.12`,
+		`connections-entry.js?v=0.3.13`,
 	} {
 		if !strings.Contains(manifest, needle) {
 			t.Fatalf("manifest missing %s", needle)
@@ -74,6 +74,9 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 		"Transfer window start",
 		"Transfer window end",
 		"Vendor ownership",
+		"listVendors",
+		"vendorOptionValues",
+		"Select a source shop first",
 	} {
 		if !strings.Contains(connJS, needle) {
 			t.Fatalf("connections.js missing %s", needle)
@@ -85,10 +88,16 @@ func TestConnectionsStayInTheSpace(t *testing.T) {
 	if !strings.Contains(apiJS, "listLocations") {
 		t.Fatal("api.js missing listLocations")
 	}
+	if !strings.Contains(apiJS, "listVendors") {
+		t.Fatal("api.js missing listVendors")
+	}
+	if strings.Contains(connJS, `placeholder: "Vendor"`) {
+		t.Fatal("vendor field is still free text")
+	}
 	for _, path := range []string{"connections-entry.js", "syncio-dashboard-entry.js"} {
 		entryJS := readAsset(t, filepath.Join(root, "assets/admin", path))
-		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.12"`) {
-			t.Fatalf("%s asset query is not cache-busted at 0.3.12", path)
+		if !strings.Contains(entryJS, `var ASSET_VERSION = "0.3.13"`) {
+			t.Fatalf("%s asset query is not cache-busted at 0.3.13", path)
 		}
 		if !strings.Contains(entryJS, "(function (global)") {
 			t.Fatalf("%s is not a classic IIFE", path)

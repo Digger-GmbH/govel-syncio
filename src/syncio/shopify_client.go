@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -586,6 +587,48 @@ func (c *ShopifyClient) ListAllProducts(ctx context.Context, govelShopID string)
 		page = next
 	}
 	return all, fmt.Errorf("product list stopped at page cap %d (resume page_info=%s)", maxListPages, page)
+}
+
+// UniqueProductVendors returns the vendor names present on products.
+// Empty vendors are dropped. The same name with different case or surrounding
+// space is one vendor. The result is sorted without regard to case.
+func UniqueProductVendors(products []ShopifyProduct) []string {
+	seen := map[string]struct{}{}
+	var names []string
+	for _, product := range products {
+		name := strings.TrimSpace(product.Vendor)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return strings.ToLower(names[i]) < strings.ToLower(names[j])
+	})
+	return names
+}
+
+// ListVendors reads the vendors that already exist on one govel shop.
+// It uses that shop's product catalog. No vendor name is added by the plugin.
+func (c *ShopifyClient) ListVendors(ctx context.Context, govelShopID string) ([]string, error) {
+	id := strings.TrimSpace(govelShopID)
+	if id == "" {
+		return nil, fmt.Errorf("govel_shop_id is required")
+	}
+	products, err := c.ListAllProducts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	vendors := UniqueProductVendors(products)
+	if vendors == nil {
+		vendors = []string{}
+	}
+	return vendors, nil
 }
 
 // GetShopCapabilities checks use-cases against the shop's granted_scopes.

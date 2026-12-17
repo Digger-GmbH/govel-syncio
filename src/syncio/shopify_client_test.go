@@ -9,6 +9,50 @@ import (
 	"testing"
 )
 
+func TestListVendorsFromSourceProducts(t *testing.T) {
+	var pages int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/products" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("govel_shop_id") != "shop-src" {
+			t.Errorf("shop %s", r.URL.Query().Get("govel_shop_id"))
+		}
+		pages++
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("page_info") == "" {
+			_, _ = w.Write([]byte(`{"products":[` +
+				`{"Vendor":" Beta "},{"Vendor":""},{"Vendor":"Alpha"},{"Vendor":"beta"}` +
+				`],"next_page_info":"p2"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"products":[{"Vendor":"Gamma"},{"Vendor":"alpha"}],"next_page_info":""}`))
+	}))
+	defer srv.Close()
+
+	c := NewShopifyClient(srv.URL)
+	if _, err := c.ListVendors(context.Background(), " "); err == nil {
+		t.Fatal("expected govel_shop_id to be required")
+	}
+	got, err := c.ListVendors(context.Background(), "shop-src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages != 2 {
+		t.Fatalf("pages %d", pages)
+	}
+	want := []string{"Alpha", "Beta", "Gamma"}
+	if len(got) != len(want) {
+		t.Fatalf("vendors %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("vendors %v", got)
+		}
+	}
+}
+
 func TestListLocationsReadsConnector(t *testing.T) {
 	var gotMethod, gotPath, gotShop string
 	var calls int
