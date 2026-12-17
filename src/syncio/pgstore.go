@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -166,11 +167,41 @@ func isUUID(s string) bool {
 	return true
 }
 
-func requireUUID(value, field string) error {
-	if !isUUID(value) {
-		return fmt.Errorf("%s must be a uuid (manifest column type): %q", field, value)
+// formatManifestUUID accepts the hyphenated manifest form and the 32-hex govel
+// shop id the shop list returns (hyphens stripped). The column value is the
+// hyphenated form.
+func formatManifestUUID(value string) (string, bool) {
+	s := strings.TrimSpace(value)
+	if isUUID(s) {
+		return strings.ToLower(s), true
 	}
-	return nil
+	if strings.Contains(s, "-") || len(s) != 32 {
+		return "", false
+	}
+	for _, c := range s {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return "", false
+		}
+	}
+	compact := strings.ToLower(s)
+	return compact[0:8] + "-" + compact[8:12] + "-" + compact[12:16] + "-" + compact[16:20] + "-" + compact[20:32], true
+}
+
+// govelShopID is the shop-list form of a stored uuid: 32 hex characters, no hyphens.
+func govelShopID(value string) string {
+	formatted, ok := formatManifestUUID(value)
+	if !ok {
+		return strings.TrimSpace(value)
+	}
+	return strings.ReplaceAll(formatted, "-", "")
+}
+
+func requireUUID(value, field string) (string, error) {
+	formatted, ok := formatManifestUUID(value)
+	if !ok {
+		return "", fmt.Errorf("%s must be a uuid (manifest column type): %q", field, value)
+	}
+	return formatted, nil
 }
 
 func nullTime(t *time.Time) any {
@@ -198,19 +229,19 @@ func nullString(s string) any {
 // Caller holds s.mu.
 func (s *Store) savePostgres() error {
 	for _, c := range s.data.Connections {
-		if err := requireUUID(c.ID, "connection.id"); err != nil {
+		if _, err := requireUUID(c.ID, "connection.id"); err != nil {
 			return err
 		}
-		if err := requireUUID(c.SourceShopID, "connection.source_shop_id"); err != nil {
+		if _, err := requireUUID(c.SourceShopID, "connection.source_shop_id"); err != nil {
 			return err
 		}
 		for _, d := range c.DestinationShopIDs {
-			if err := requireUUID(d, "destination_shop_id"); err != nil {
+			if _, err := requireUUID(d, "destination_shop_id"); err != nil {
 				return err
 			}
 		}
 		if c.WarehouseShopID != "" {
-			if err := requireUUID(c.WarehouseShopID, "connection.warehouse_shop_id"); err != nil {
+			if _, err := requireUUID(c.WarehouseShopID, "connection.warehouse_shop_id"); err != nil {
 				return err
 			}
 		}
@@ -218,20 +249,20 @@ func (s *Store) savePostgres() error {
 			if l.DestinationShopID == "" {
 				continue
 			}
-			if err := requireUUID(l.DestinationShopID, "location_map.destination_shop_id"); err != nil {
+			if _, err := requireUUID(l.DestinationShopID, "location_map.destination_shop_id"); err != nil {
 				return err
 			}
 		}
 	}
 	for _, m := range s.data.Mappings {
-		if err := requireUUID(m.ConnectionID, "product_mapping.connection_id"); err != nil {
+		if _, err := requireUUID(m.ConnectionID, "product_mapping.connection_id"); err != nil {
 			return err
 		}
-		if err := requireUUID(m.DestinationShopID, "product_mapping.destination_shop_id"); err != nil {
+		if _, err := requireUUID(m.DestinationShopID, "product_mapping.destination_shop_id"); err != nil {
 			return err
 		}
 		if m.ID != "" {
-			if err := requireUUID(m.ID, "product_mapping.id"); err != nil {
+			if _, err := requireUUID(m.ID, "product_mapping.id"); err != nil {
 				return err
 			}
 		}
@@ -260,15 +291,26 @@ func (s *Store) savePostgres() error {
 
 	for _, c := range s.data.Connections {
 		policy := normalizeConflictPolicy(c.ConflictPolicy)
+		sourceShopID, err := requireUUID(c.SourceShopID, "connection.source_shop_id")
+		if err != nil {
+			return err
+		}
+		warehouseShopID := nullString(c.WarehouseShopID)
+		if c.WarehouseShopID != "" {
+			warehouseShopID, err = requireUUID(c.WarehouseShopID, "connection.warehouse_shop_id")
+			if err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO govel_syncio_connection (
 				id, name, source_shop_id, enabled, inventory_sync_enabled, product_sync_enabled,
 				order_forwarding_enabled, inventory_direction, conflict_policy, match_by_barcode, match_by_sku,
 				create_missing_products, warehouse_shop_id, warehouse_location_id, created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-			c.ID, c.Name, c.SourceShopID, c.Enabled, c.InventorySyncEnabled, c.ProductSyncEnabled,
+			c.ID, c.Name, sourceShopID, c.Enabled, c.InventorySyncEnabled, c.ProductSyncEnabled,
 			c.OrderForwardingEnabled, c.InventoryDirection, policy, c.MatchByBarcode, c.MatchBySKU,
-			c.CreateMissingProducts, nullString(c.WarehouseShopID), nullString(c.WarehouseLocationID),
+			c.CreateMissingProducts, warehouseShopID, nullString(c.WarehouseLocationID),
 			c.CreatedAt.UTC(), c.UpdatedAt.UTC(),
 		); err != nil {
 			return fmt.Errorf("insert connection: %w", err)
@@ -283,13 +325,17 @@ func (s *Store) savePostgres() error {
 			if dest.ShopID == "" {
 				continue
 			}
+			destShopID, err := requireUUID(dest.ShopID, "destination_shop_id")
+			if err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO govel_syncio_connection_destination (
 					id, connection_id, destination_shop_id, enabled,
 					forward_delay_minutes, transfer_window_start, transfer_window_end, transfer_window_tz,
 					created_at
 				) VALUES ($1,$2,$3,true,$4,$5,$6,$7,$8)`,
-				newID(), c.ID, dest.ShopID, dest.ForwardDelayMinutes,
+				newID(), c.ID, destShopID, dest.ForwardDelayMinutes,
 				nullString(dest.TransferWindowStart), nullString(dest.TransferWindowEnd), nullString(dest.TransferWindowTZ),
 				c.UpdatedAt.UTC(),
 			); err != nil {
@@ -309,10 +355,14 @@ func (s *Store) savePostgres() error {
 			if l.DestinationShopID == "" || l.SourceLocationID == "" || l.DestLocationID == "" {
 				continue
 			}
+			destShopID, err := requireUUID(l.DestinationShopID, "location_map.destination_shop_id")
+			if err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO govel_syncio_location_map (id, connection_id, destination_shop_id, source_location_id, dest_location_id)
 				VALUES ($1,$2,$3,$4,$5)`,
-				newID(), c.ID, l.DestinationShopID, l.SourceLocationID, l.DestLocationID,
+				newID(), c.ID, destShopID, l.SourceLocationID, l.DestLocationID,
 			); err != nil {
 				return fmt.Errorf("insert location map: %w", err)
 			}
@@ -328,6 +378,10 @@ func (s *Store) savePostgres() error {
 		if kind == "" {
 			kind = "sku"
 		}
+		destShopID, err := requireUUID(m.DestinationShopID, "product_mapping.destination_shop_id")
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO govel_syncio_product_mapping (
 				id, connection_id, destination_shop_id, match_key, match_kind,
@@ -335,7 +389,7 @@ func (s *Store) savePostgres() error {
 				last_synced_at, last_source_qty, last_dest_qty, source_observed_at, dest_observed_at,
 				created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-			id, m.ConnectionID, m.DestinationShopID, m.MatchKey, kind,
+			id, m.ConnectionID, destShopID, m.MatchKey, kind,
 			nullString(m.SourceProductID), nullString(m.SourceVariantID), nullString(m.DestProductID), nullString(m.DestVariantID),
 			nullTime(m.LastSyncedAt), nullInt32(m.LastSourceQty), nullInt32(m.LastDestQty), nullTime(m.SourceObservedAt), nullTime(m.DestObservedAt),
 			m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
@@ -349,10 +403,11 @@ func (s *Store) savePostgres() error {
 		if id == "" {
 			id = newID()
 		}
-		if err := requireUUID(m.ConnectionID, "order_mapping.connection_id"); err != nil {
+		if _, err := requireUUID(m.ConnectionID, "order_mapping.connection_id"); err != nil {
 			return err
 		}
-		if err := requireUUID(m.DestinationShopID, "order_mapping.destination_shop_id"); err != nil {
+		destShopID, err := requireUUID(m.DestinationShopID, "order_mapping.destination_shop_id")
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -361,7 +416,7 @@ func (s *Store) savePostgres() error {
 				source_order_id, source_order_name, last_tracking_number, last_fulfillment_sync,
 				dest_in_progress, created_at, updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			id, m.ConnectionID, m.DestinationShopID, m.DestOrderID, nullString(m.DestOrderName),
+			id, m.ConnectionID, destShopID, m.DestOrderID, nullString(m.DestOrderName),
 			nullString(m.SourceOrderID), nullString(m.SourceOrderName), nullString(m.LastTrackingNumber), nullTime(m.LastFulfillmentSync),
 			m.DestInProgress, m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
 		); err != nil {
@@ -374,7 +429,7 @@ func (s *Store) savePostgres() error {
 		if id == "" {
 			id = newID()
 		}
-		if err := requireUUID(c.ConnectionID, "sync_cursor.connection_id"); err != nil {
+		if _, err := requireUUID(c.ConnectionID, "sync_cursor.connection_id"); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -412,7 +467,8 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 			rows.Close()
 			return err
 		}
-		c.WarehouseShopID = warehouseShop.String
+		c.SourceShopID = govelShopID(c.SourceShopID)
+		c.WarehouseShopID = govelShopID(warehouseShop.String)
 		c.WarehouseLocationID = warehouseLoc.String
 		c.DestinationShopIDs = []string{}
 		c.AttributeToggles = map[string]bool{}
@@ -448,6 +504,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 		if !enabled {
 			continue
 		}
+		destID = govelShopID(destID)
 		if c := byID[connID]; c != nil {
 			c.DestinationShopIDs = append(c.DestinationShopIDs, destID)
 			c.Destinations = append(c.Destinations, Destination{
@@ -499,6 +556,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 			lrows.Close()
 			return err
 		}
+		link.DestinationShopID = govelShopID(link.DestinationShopID)
 		if c := byID[connID]; c != nil {
 			c.LocationLinks = append(c.LocationLinks, link)
 		}
@@ -532,6 +590,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 			mrows.Close()
 			return err
 		}
+		m.DestinationShopID = govelShopID(m.DestinationShopID)
 		m.SourceProductID = srcProd.String
 		m.SourceVariantID = srcVar.String
 		m.DestProductID = dstProd.String
@@ -583,6 +642,7 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 			orows.Close()
 			return err
 		}
+		m.DestinationShopID = govelShopID(m.DestinationShopID)
 		m.DestOrderName = destName.String
 		m.SourceOrderID = srcID.String
 		m.SourceOrderName = srcName.String
