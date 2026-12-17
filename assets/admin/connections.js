@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.14";
+import { createApi, el } from "./api.js?v=0.3.16";
 
 const emptyForm = () => ({
   name: "",
@@ -45,6 +45,20 @@ export function locationLinksForSave(destinationShopIds, sourceLocationId, destL
 // vendorOptionValues is the source-shop vendor dropdown.
 // Names come from that shop's products. A saved name that is no longer on the
 // shop stays visible so the row can still be edited. No vendor is invented here.
+// locationOptionLabel is the text in the source and destination location dropdowns.
+// The saved value stays the numeric Shopify location id. The name is shown beside it.
+export function locationOptionLabel(loc) {
+  const id = String((loc && loc.id) || "").trim();
+  const name = String((loc && (loc.name || loc.Name)) || "").trim();
+  const bits = [];
+  if (name && id && name !== id) bits.push(`${name} · ${id}`);
+  else if (id) bits.push(id);
+  else if (name) bits.push(name);
+  if (loc && (loc.primary || loc.Primary)) bits.push("primary");
+  if (loc && (loc.active === false || loc.Active === false)) bits.push("inactive");
+  return bits.join(" · ");
+}
+
 export function vendorOptionValues(vendors, selected) {
   const values = [];
   const seen = new Set();
@@ -356,12 +370,7 @@ export function mount(root, { apiBase, onBack } = {}) {
   }
 
   function locationLabel(loc) {
-    const id = String(loc.id);
-    const name = String(loc.name || "").trim();
-    const bits = [name || id];
-    if (loc.primary) bits.push("primary");
-    if (loc.active === false) bits.push("inactive");
-    return bits.join(" · ");
+    return locationOptionLabel(loc);
   }
 
   function locationOptions(shopId, value, emptyText) {

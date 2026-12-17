@@ -179,7 +179,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		return nil, fmt.Errorf("connection not found")
 	}
 	res := &OrderForwardResult{
-		Notes: "dest paid/open orders → source CreateOrder (orders.write); stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; link via govel_syncio_order_mapping + note_attributes",
+		Notes: "dest paid/open orders → source CreateOrder (orders.write); skip when the source shop already has an order tagged with the destination order number; stock gate keeps lines with warehouse (ffhead / Lager) available > 0 and omits the rest (skip-line); unknown or 0 is not in stock; link via govel_syncio_order_mapping + note_attributes",
 	}
 	if !conn.Enabled || !conn.OrderForwardingEnabled {
 		res.Notes = "order forwarding disabled on connection"
@@ -189,6 +189,14 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 		if err := e.Shopify.RequireUseCase(ctx, conn.SourceShopID, UseCaseOrdersWrite); err != nil {
 			return nil, err
 		}
+	}
+	sourceByNumber, err := e.sourceOrdersByNumberTag(ctx, conn.SourceShopID)
+	if err != nil {
+		return nil, fmt.Errorf("list source orders for cutover tags: %w", err)
+	}
+	shopHosts := map[string]string{}
+	if shops, shopErr := e.Shopify.ListShops(ctx); shopErr == nil {
+		shopHosts = shopHostsByID(shops)
 	}
 
 	for _, destID := range conn.DestinationShopIDs {
@@ -297,6 +305,33 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 					}
 					action.Action = "skip"
 					action.Reason = "already forwarded (linked existing source order)"
+					res.Skipped++
+					res.Actions = append(res.Actions, action)
+					continue
+				}
+			}
+			if key := orderNumberKey(o.Name); key != "" {
+				if found, ok := sourceByNumber[key]; ok && found.ID != 0 {
+					srcID := strconv.FormatInt(found.ID, 10)
+					action.SourceOrderID = srcID
+					action.SourceOrderName = found.Name
+					action.Action = "skip"
+					action.Reason = "already forwarded (source order tagged with destination order number)"
+					if !dryRun {
+						inProgress := e.markDestInProgress(ctx, destID, o.ID, &action)
+						if _, err := e.Store.UpsertOrderMapping(OrderMapping{
+							ConnectionID: conn.ID, DestinationShopID: destID,
+							DestOrderID: destOrderID, DestOrderName: o.Name,
+							SourceOrderID: srcID, SourceOrderName: found.Name,
+							DestInProgress: inProgress,
+						}); err != nil {
+							action.Action = "blocked"
+							action.Reason = "found tagged source order " + srcID + " but mapping save failed: " + err.Error()
+							res.Blocked++
+							res.Actions = append(res.Actions, action)
+							continue
+						}
+					}
 					res.Skipped++
 					res.Actions = append(res.Actions, action)
 					continue
@@ -411,10 +446,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			if omitNote != "" {
 				fwdNote = fwdNote + "\n" + omitNote
 			}
-			tags := "syncio,forwarded"
-			if strings.TrimSpace(o.Tags) != "" {
-				tags = o.Tags + ",syncio,forwarded"
-			}
+			tags := forwardSourceTags(o.Tags, o.Name, shopHosts[destID])
 			if dryRun {
 				if action.Reason != "" {
 					action.Reason += "; dry_run"
@@ -643,4 +675,100 @@ func (e *Engine) syncFulfillments(ctx context.Context, connectionID string, dryR
 		res.Actions = append(res.Actions, action)
 	}
 	return res, nil
+}
+
+func (e *Engine) sourceOrdersByNumberTag(ctx context.Context, sourceShopID string) (map[string]ShopifyOrder, error) {
+	orders, err := e.Shopify.ListAllOrders(ctx, sourceShopID, "any", "")
+	if err != nil {
+		return nil, err
+	}
+	return indexOrdersByNumberTag(orders), nil
+}
+
+func indexOrdersByNumberTag(orders []ShopifyOrder) map[string]ShopifyOrder {
+	out := map[string]ShopifyOrder{}
+	for _, o := range orders {
+		for _, tag := range splitOrderTags(o.Tags) {
+			key := orderNumberKey(tag)
+			if key == "" {
+				continue
+			}
+			if _, exists := out[key]; !exists {
+				out[key] = o
+			}
+		}
+	}
+	return out
+}
+
+func orderNumberKey(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(raw), "#")
+}
+
+func splitOrderTags(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func forwardSourceTags(destTags, orderName, shopHost string) string {
+	seen := map[string]struct{}{}
+	parts := make([]string, 0, 6)
+	add := func(tag string) {
+		tag = strings.TrimSpace(tag)
+		if tag == "" {
+			return
+		}
+		if _, ok := seen[tag]; ok {
+			return
+		}
+		seen[tag] = struct{}{}
+		parts = append(parts, tag)
+	}
+	for _, tag := range splitOrderTags(destTags) {
+		add(tag)
+	}
+	add(orderName)
+	add(shopHost)
+	add("syncio")
+	add("forwarded")
+	return strings.Join(parts, ",")
+}
+
+func shopHostsByID(shops []ShopifyShop) map[string]string {
+	out := map[string]string{}
+	for _, shop := range shops {
+		host := myshopifyHost(shop.ShopDomain)
+		if shop.ID == "" || host == "" {
+			continue
+		}
+		out[shop.ID] = host
+	}
+	return out
+}
+
+func myshopifyHost(domain string) string {
+	domain = strings.TrimSpace(strings.ToLower(domain))
+	domain = strings.TrimPrefix(domain, "https://")
+	domain = strings.TrimPrefix(domain, "http://")
+	domain = strings.TrimSuffix(domain, "/")
+	if i := strings.Index(domain, "/"); i >= 0 {
+		domain = domain[:i]
+	}
+	if domain == "" {
+		return ""
+	}
+	if !strings.Contains(domain, ".") {
+		domain += ".myshopify.com"
+	}
+	return domain
 }

@@ -22,7 +22,7 @@ func TestLocationLinksArePerDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rewritten := strings.Replace(string(conn), `from "./api.js?v=0.3.14"`, `from "./api.js"`, 1)
+	rewritten := strings.Replace(string(conn), `from "./api.js?v=0.3.16"`, `from "./api.js"`, 1)
 	if rewritten == string(conn) {
 		t.Fatal("connections.js import was not rewritten for the node check")
 	}
@@ -35,7 +35,7 @@ func TestLocationLinksArePerDestination(t *testing.T) {
 	}
 	script := `
 import assert from "node:assert/strict";
-import { locationLinksForSave, vendorOptionValues } from "./connections.js";
+import { locationLinksForSave, locationOptionLabel, vendorOptionValues } from "./connections.js";
 
 const links = locationLinksForSave(
   ["dest-a", "dest-b"],
@@ -78,6 +78,10 @@ assert.equal(mixed[1].dest_location_id, "loc-b");
 assert.deepEqual(vendorOptionValues([" Beta ", "alpha", "beta", ""], "Alpha"), ["alpha", "Beta"]);
 assert.deepEqual(vendorOptionValues(["Alpha"], "Kept"), ["Alpha", "Kept"]);
 assert.deepEqual(vendorOptionValues([], ""), []);
+
+assert.equal(locationOptionLabel({ id: "115365609816", name: "Frei Wild" }), "Frei Wild · 115365609816");
+assert.equal(locationOptionLabel({ id: "115365609816" }), "115365609816");
+assert.equal(locationOptionLabel({ id: "10", name: "Lager", primary: true, active: false }), "Lager · 10 · primary · inactive");
 `
 	if err := os.WriteFile(filepath.Join(dir, "check.mjs"), []byte(script), 0o644); err != nil {
 		t.Fatal(err)

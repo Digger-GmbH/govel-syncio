@@ -1,7 +1,7 @@
 {{define content}}
 <div id="app"></div>
 <script type="module">
-import { mount } from "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.14";
+import { mount } from "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.16";
 mount(document.getElementById("app"), { apiBase: "/plugins/govelSyncio" });
 </script>
 {{end}}
