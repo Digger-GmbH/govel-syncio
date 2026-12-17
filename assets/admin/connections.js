@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.12";
+import { createApi, el } from "./api.js?v=0.3.13";
 
 const emptyForm = () => ({
   name: "",
@@ -42,6 +42,26 @@ export function locationLinksForSave(destinationShopIds, sourceLocationId, destL
   return links;
 }
 
+// vendorOptionValues is the source-shop vendor dropdown.
+// Names come from that shop's products. A saved name that is no longer on the
+// shop stays visible so the row can still be edited. No vendor is invented here.
+export function vendorOptionValues(vendors, selected) {
+  const values = [];
+  const seen = new Set();
+  for (const raw of vendors || []) {
+    const name = String(raw || "").trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    values.push(name);
+  }
+  values.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  const current = String(selected || "").trim();
+  if (current && !seen.has(current.toLowerCase())) values.push(current);
+  return values;
+}
+
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
 
 export function mount(root, { apiBase, onBack } = {}) {
@@ -55,6 +75,7 @@ export function mount(root, { apiBase, onBack } = {}) {
     connections: [],
     attributes: [],
     locationsByShop: {},
+    vendorsByShop: {},
     error: "",
     notice: "",
     form: emptyForm(),
@@ -406,8 +427,76 @@ export function mount(root, { apiBase, onBack } = {}) {
     }, locationOptions(shopId, value, emptyText));
   }
 
+  function ensureSourceVendors() {
+    const id = String(state.form.source_shop_id || "").trim();
+    if (!id || state.vendorsByShop[id]) return;
+    state.vendorsByShop[id] = { status: "loading", vendors: [] };
+    fetchVendors(id);
+  }
+
+  async function fetchVendors(shopId) {
+    try {
+      const res = await api.listVendors(shopId);
+      const vendors = Array.isArray(res.vendors) ? res.vendors : [];
+      state.vendorsByShop[shopId] = { status: "ready", vendors };
+    } catch (e) {
+      state.vendorsByShop[shopId] = {
+        status: "error",
+        vendors: [],
+        error: (e && e.message) || "vendors unavailable",
+      };
+    }
+    render();
+  }
+
+  function vendorSelect(value, onChange) {
+    const shopId = String(state.form.source_shop_id || "").trim();
+    if (!shopId) {
+      return el("select", { disabled: "disabled" }, [
+        el("option", { value: "", text: "Select a source shop first" }),
+      ]);
+    }
+    const entry = state.vendorsByShop[shopId];
+    if (!entry || entry.status === "loading") {
+      return el("select", { disabled: "disabled" }, [
+        el("option", { value: "", text: "Loading vendors…" }),
+      ]);
+    }
+    if (entry.status === "error") {
+      return el("div", { className: "loc-error" }, [
+        el("select", { disabled: "disabled" }, [
+          el("option", { value: "", text: "Vendors unavailable" }),
+        ]),
+        el("p", { className: "error", text: entry.error || "vendors unavailable" }),
+        el("button", {
+          type: "button",
+          text: "Retry",
+          onClick: () => {
+            delete state.vendorsByShop[shopId];
+            render();
+          },
+        }),
+      ]);
+    }
+    const names = vendorOptionValues(entry.vendors, value);
+    const selected = String(value || "");
+    const options = [el("option", { value: "", text: names.length ? "Select vendor…" : "No vendors on this shop" })];
+    for (const name of names) {
+      options.push(el("option", {
+        value: name,
+        text: name,
+        selected: name === selected ? "selected" : undefined,
+      }));
+    }
+    return el("select", {
+      value: selected,
+      onChange: (e) => onChange(e.target.value),
+    }, options);
+  }
+
   function render() {
     ensureLocationLists();
+    ensureSourceVendors();
     const destList = state.form.destination_shop_ids || [];
     root.replaceChildren(
       el("div", { className: "shell" }, [
@@ -572,19 +661,15 @@ export function mount(root, { apiBase, onBack } = {}) {
             el("label", { text: "Vendor ownership" }),
             el("p", {
               className: "hint",
-              text: "The source shop keeps every product whose vendor is not assigned. A shop can own several vendors. A condition does not choose the shop. On import it adds the extra tags configured for that condition.",
+              text: "The source shop keeps every product whose vendor is not assigned. Pick a vendor that already exists on the source shop. A shop can own several vendors. A condition does not choose the shop. On import it adds the extra tags configured for that condition.",
             }),
             ...(state.form.vendor_shops || []).map((row, index) =>
               el("div", { className: "vendor-row" }, [
                 el("div", { className: "dest-row" }, [
-                  el("input", {
-                    value: row.vendor || "",
-                    placeholder: "Vendor",
-                    onInput: (e) => {
-                      const next = [...(state.form.vendor_shops || [])];
-                      next[index] = { ...next[index], vendor: e.target.value };
-                      state.form.vendor_shops = next;
-                    },
+                  vendorSelect(row.vendor || "", (v) => {
+                    const next = [...(state.form.vendor_shops || [])];
+                    next[index] = { ...next[index], vendor: v };
+                    state.form.vendor_shops = next;
                   }),
                   shopSelect(row.shop_id || "", (v) => {
                     const next = [...(state.form.vendor_shops || [])];

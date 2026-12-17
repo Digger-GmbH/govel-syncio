@@ -33,6 +33,7 @@ func NewHTTPServer(store *syncio.Store, engine *syncio.Engine, shopify *syncio.S
 	h.Mux.HandleFunc("/api/attributes", h.handleAttributes)
 	h.Mux.HandleFunc("/api/shops", h.handleShops)
 	h.Mux.HandleFunc("/api/locations", h.handleLocations)
+	h.Mux.HandleFunc("/api/vendors", h.handleVendors)
 	h.Mux.HandleFunc("/api/connections", h.handleConnections)
 	h.Mux.HandleFunc("/api/connections/", h.handleConnectionByID)
 	h.Mux.HandleFunc("/api/mappings", h.handleMappings)
@@ -236,8 +237,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.12";
-const LOCAL = "/assets/admin/connections.js?v=0.3.12";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.13";
+const LOCAL = "/assets/admin/connections.js?v=0.3.13";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {
@@ -310,6 +311,36 @@ func (h *HTTPServer) handleLocations(w http.ResponseWriter, r *http.Request) {
 		locs = []syncio.ShopifyLocation{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"locations": locs})
+}
+
+// handleVendors lists the product vendors that already exist on the source shop.
+func (h *HTTPServer) handleVendors(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	shopID := strings.TrimSpace(r.URL.Query().Get("govel_shop_id"))
+	if shopID == "" {
+		writeErr(w, http.StatusBadRequest, "govel_shop_id required")
+		return
+	}
+	if h.Shopify == nil {
+		writeErr(w, http.StatusServiceUnavailable, "govel-shopify client is not configured")
+		return
+	}
+	vendors, err := h.Shopify.ListVendors(r.Context(), shopID)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	if vendors == nil {
+		vendors = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"vendors": vendors})
 }
 
 func (h *HTTPServer) handleConnections(w http.ResponseWriter, r *http.Request) {
