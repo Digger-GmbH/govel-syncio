@@ -27,11 +27,42 @@ type HTTPStatusError struct {
 }
 
 func (e *HTTPStatusError) Error() string {
-	msg := strings.TrimSpace(e.Body)
+	return fmt.Sprintf("govel-shopify %s %s: %s", e.Method, e.Path, readableBody(e.Status, e.Body))
+}
+
+// readableBody keeps an HTML document (Cloudflare's error page starts with
+// "<!DOCTYPE html> <!--[if lt IE 7]>") out of job results and the status line.
+func readableBody(status int, body string) string {
+	msg := strings.TrimSpace(body)
 	if msg == "" {
-		msg = http.StatusText(e.Status)
+		if text := http.StatusText(status); text != "" {
+			return text
+		}
+		return "empty response"
 	}
-	return fmt.Sprintf("govel-shopify %s %s: %s", e.Method, e.Path, msg)
+	if htmlDocument(msg) {
+		if status > 0 {
+			return fmt.Sprintf("HTTP %d HTML page instead of JSON", status)
+		}
+		return "HTML page instead of JSON"
+	}
+	return msg
+}
+
+func htmlDocument(body string) bool {
+	t := strings.ToLower(strings.TrimSpace(body))
+	return strings.HasPrefix(t, "<!doctype") ||
+		strings.HasPrefix(t, "<html") ||
+		strings.Contains(t, "<!--[if lt ie 7]>")
+}
+
+// ReadableFailure is a failure string safe to show in the status line.
+// An HTML document is replaced with one sentence.
+func ReadableFailure(msg string) string {
+	if htmlDocument(msg) {
+		return "HTML page instead of JSON"
+	}
+	return strings.TrimSpace(msg)
 }
 
 func isTransientShopify(err error) bool {

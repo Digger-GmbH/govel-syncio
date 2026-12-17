@@ -17,6 +17,9 @@ type HTTPServer struct {
 	Mux     *http.ServeMux
 	// StoreMode is postgres, json, or degraded. Empty means the caller did not say.
 	StoreMode string
+	// inventory keeps the latest inventory job off the browser request.
+	// The click returns JSON immediately; the page polls for the result.
+	inventory inventoryJobs
 }
 
 func (h *HTTPServer) syncDisabled() string {
@@ -243,8 +246,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.17";
-const LOCAL = "/assets/admin/connections.js?v=0.3.17";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.18";
+const LOCAL = "/assets/admin/connections.js?v=0.3.18";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {
@@ -557,6 +560,10 @@ func (h *HTTPServer) handleSyncInventory(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 		return
 	}
+	if r.Method == http.MethodGet {
+		h.writeInventoryStatus(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -569,12 +576,23 @@ func (h *HTTPServer) handleSyncInventory(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	res, err := h.Engine.SyncInventory(r.Context(), body.ConnectionID, body.DryRun)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if strings.TrimSpace(body.ConnectionID) == "" {
+		writeErr(w, http.StatusBadRequest, "connection_id is required")
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	if h.Engine == nil {
+		writeErr(w, http.StatusServiceUnavailable, "sync engine is not configured")
+		return
+	}
+	// Answer before the sync finishes. A full inventory pass over hundreds of
+	// mappings outlives the edge proxy, which then replaces this response with
+	// its HTML error page (<!DOCTYPE html> <!--[if lt IE 7]>).
+	h.startInventory(body.ConnectionID, body.DryRun)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":        "running",
+		"connection_id": body.ConnectionID,
+		"dry_run":       body.DryRun,
+	})
 }
 
 func (h *HTTPServer) handleSyncProducts(w http.ResponseWriter, r *http.Request) {

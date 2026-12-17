@@ -2,8 +2,8 @@
  * Syncio Space dashboard — connections overview, mapping counts, run-sync actions.
  * Mounted by syncio-dashboard-entry.js (IIFE) for Govel DashboardRenderer.
  */
-import { createApi, el, formatTs } from "./api.js?v=0.3.17";
-import { mount as mountProductList } from "./products.js?v=0.3.17";
+import { createApi, el, formatTs } from "./api.js?v=0.3.18";
+import { mount as mountProductList } from "./products.js?v=0.3.18";
 
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
 
@@ -119,10 +119,17 @@ export function mount(root, { apiBase, onOpenConnections } = {}) {
       "notes",
     ]) {
       if (res[key] !== undefined && res[key] !== null && res[key] !== "") {
-        parts.push(`${key}=${typeof res[key] === "object" ? JSON.stringify(res[key]) : res[key]}`);
+        const value = typeof res[key] === "object" ? JSON.stringify(res[key]) : String(res[key]);
+        const shown = /<!doctype|<!--\[if lt ie 7\]>/i.test(value)
+          ? "HTML page instead of a result"
+          : value;
+        parts.push(`${key}=${shown}`);
       }
     }
-    return parts.length ? parts.join(" · ") : JSON.stringify(res).slice(0, 280);
+    if (parts.length) return parts.join(" · ");
+    const raw = JSON.stringify(res);
+    if (/<!doctype|<!--\[if lt ie 7\]>/i.test(raw)) return "HTML page instead of a result";
+    return raw.slice(0, 280);
   }
 
   function flag(on, label) {

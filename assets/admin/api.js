@@ -65,14 +65,37 @@ export function createApi(apiBase = "") {
       }
     }
     if (!res.ok) {
-      const message =
-        (typeof data.error === "string" && data.error) ||
-        (raw && raw.trim().slice(0, 240)) ||
-        res.statusText ||
-        "request failed";
+      const message = failureMessage(res, raw, data);
       throw new Error(message);
     }
     return data;
+  }
+
+  function looksLikeHTML(text) {
+    const t = String(text || "").trim().toLowerCase();
+    return t.startsWith("<!doctype") || t.startsWith("<html") || t.includes("<!--[if lt ie 7]>");
+  }
+
+  function failureMessage(res, raw, data) {
+    const fromJSON = data && typeof data.error === "string" ? data.error : "";
+    if (fromJSON && !looksLikeHTML(fromJSON)) return fromJSON;
+    if (looksLikeHTML(raw) || looksLikeHTML(fromJSON)) {
+      return `HTTP ${res.status}: the response was an HTML page, not a JSON result`;
+    }
+    if (raw && raw.trim()) return raw.trim().slice(0, 240);
+    return res.statusText || "request failed";
+  }
+
+  async function waitForInventory(body) {
+    const id = encodeURIComponent((body && body.connection_id) || "");
+    const dry = body && body.dry_run ? "&dry_run=true" : "";
+    const path = `/api/jobs/sync-inventory?connection_id=${id}${dry}`;
+    for (let i = 0; i < 200; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const cur = await request(path);
+      if (!cur || cur.status !== "running") return cur;
+    }
+    throw new Error("inventory is still running; the result was not ready yet");
   }
 
   return {
@@ -97,8 +120,14 @@ export function createApi(apiBase = "") {
       request(`/api/mappings?connection_id=${encodeURIComponent(connectionId || "")}`),
     mapProducts: (body) =>
       request("/api/jobs/map-products", { method: "POST", body: JSON.stringify(body) }),
-    syncInventory: (body) =>
-      request("/api/jobs/sync-inventory", { method: "POST", body: JSON.stringify(body) }),
+    syncInventory: async (body) => {
+      const started = await request("/api/jobs/sync-inventory", {
+        method: "POST",
+        body: JSON.stringify(body || {}),
+      });
+      if (!started || started.status !== "running") return started;
+      return waitForInventory(body);
+    },
     syncProducts: (body) =>
       request("/api/jobs/sync-products", { method: "POST", body: JSON.stringify(body) }),
     forwardOrders: (body) =>
