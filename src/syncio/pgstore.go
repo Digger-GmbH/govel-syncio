@@ -235,6 +235,86 @@ func nullString(s string) any {
 	return s
 }
 
+const productMappingInsertChunk = 200
+
+// productMappingInserts builds multi-row INSERT statements. One statement
+// carries a chunk of mappings so a save is a few round trips, not one per row.
+func productMappingInserts(mappings []ProductMapping) ([]string, [][]any, error) {
+	var queries []string
+	var argSets [][]any
+	for start := 0; start < len(mappings); start += productMappingInsertChunk {
+		end := start + productMappingInsertChunk
+		if end > len(mappings) {
+			end = len(mappings)
+		}
+		query, args, err := productMappingInsertSQL(mappings[start:end])
+		if err != nil {
+			return nil, nil, err
+		}
+		queries = append(queries, query)
+		argSets = append(argSets, args)
+	}
+	return queries, argSets, nil
+}
+
+func productMappingInsertSQL(mappings []ProductMapping) (string, []any, error) {
+	const cols = 16
+	var b strings.Builder
+	b.WriteString(`INSERT INTO govel_syncio_product_mapping (
+				id, connection_id, destination_shop_id, match_key, match_kind,
+				source_product_id, source_variant_id, dest_product_id, dest_variant_id,
+				last_synced_at, last_source_qty, last_dest_qty, source_observed_at, dest_observed_at,
+				created_at, updated_at
+			) VALUES `)
+	args := make([]any, 0, len(mappings)*cols)
+	for i, m := range mappings {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		base := i * cols
+		b.WriteByte('(')
+		for c := 1; c <= cols; c++ {
+			if c > 1 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, "$%d", base+c)
+		}
+		b.WriteByte(')')
+		id := m.ID
+		if id == "" {
+			id = newID()
+		}
+		kind := m.MatchKind
+		if kind == "" {
+			kind = "sku"
+		}
+		destShopID, err := requireUUID(m.DestinationShopID, "product_mapping.destination_shop_id")
+		if err != nil {
+			return "", nil, err
+		}
+		args = append(args,
+			id, m.ConnectionID, destShopID, m.MatchKey, kind,
+			nullString(m.SourceProductID), nullString(m.SourceVariantID), nullString(m.DestProductID), nullString(m.DestVariantID),
+			nullTime(m.LastSyncedAt), nullInt32(m.LastSourceQty), nullInt32(m.LastDestQty), nullTime(m.SourceObservedAt), nullTime(m.DestObservedAt),
+			m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
+		)
+	}
+	return b.String(), args, nil
+}
+
+func insertProductMappings(ctx context.Context, tx *sql.Tx, mappings []ProductMapping) error {
+	queries, argSets, err := productMappingInserts(mappings)
+	if err != nil {
+		return err
+	}
+	for i, query := range queries {
+		if _, err := tx.ExecContext(ctx, query, argSets[i]...); err != nil {
+			return fmt.Errorf("insert product mapping: %w", err)
+		}
+	}
+	return nil
+}
+
 // savePostgres replaces the manifest tables from memory inside one transaction.
 // Caller holds s.mu.
 func (s *Store) savePostgres() error {
@@ -401,33 +481,8 @@ func (s *Store) savePostgres() error {
 		}
 	}
 
-	for _, m := range s.data.Mappings {
-		id := m.ID
-		if id == "" {
-			id = newID()
-		}
-		kind := m.MatchKind
-		if kind == "" {
-			kind = "sku"
-		}
-		destShopID, err := requireUUID(m.DestinationShopID, "product_mapping.destination_shop_id")
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO govel_syncio_product_mapping (
-				id, connection_id, destination_shop_id, match_key, match_kind,
-				source_product_id, source_variant_id, dest_product_id, dest_variant_id,
-				last_synced_at, last_source_qty, last_dest_qty, source_observed_at, dest_observed_at,
-				created_at, updated_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-			id, m.ConnectionID, destShopID, m.MatchKey, kind,
-			nullString(m.SourceProductID), nullString(m.SourceVariantID), nullString(m.DestProductID), nullString(m.DestVariantID),
-			nullTime(m.LastSyncedAt), nullInt32(m.LastSourceQty), nullInt32(m.LastDestQty), nullTime(m.SourceObservedAt), nullTime(m.DestObservedAt),
-			m.CreatedAt.UTC(), m.UpdatedAt.UTC(),
-		); err != nil {
-			return fmt.Errorf("insert product mapping: %w", err)
-		}
+	if err := insertProductMappings(ctx, tx, s.data.Mappings); err != nil {
+		return err
 	}
 
 	for _, m := range s.data.OrderMappings {

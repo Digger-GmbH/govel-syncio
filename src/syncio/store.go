@@ -403,12 +403,44 @@ func (s *Store) ListMappings(connectionID, destShopID string) []ProductMapping {
 }
 
 func (s *Store) UpsertMapping(in ProductMapping) (ProductMapping, error) {
-	if err := s.errReadOnly(); err != nil {
+	saved, err := s.UpsertMappings([]ProductMapping{in})
+	if err != nil {
 		return ProductMapping{}, err
+	}
+	return saved[0], nil
+}
+
+// UpsertMappings applies every mapping in memory, then writes the store once.
+func (s *Store) UpsertMappings(in []ProductMapping) ([]ProductMapping, error) {
+	if err := s.errReadOnly(); err != nil {
+		return nil, err
+	}
+	if len(in) == 0 {
+		return nil, nil
+	}
+	for _, m := range in {
+		if m.ConnectionID == "" || m.DestinationShopID == "" || m.MatchKey == "" {
+			return nil, fmt.Errorf("connection_id, destination_shop_id, match_key required")
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
+	out := make([]ProductMapping, 0, len(in))
+	for _, m := range in {
+		saved, err := s.applyMappingLocked(m, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, saved)
+	}
+	if err := s.flushLocked(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) applyMappingLocked(in ProductMapping, now time.Time) (ProductMapping, error) {
 	if in.ConnectionID == "" || in.DestinationShopID == "" || in.MatchKey == "" {
 		return ProductMapping{}, fmt.Errorf("connection_id, destination_shop_id, match_key required")
 	}
@@ -436,7 +468,7 @@ func (s *Store) UpsertMapping(in ProductMapping) (ProductMapping, error) {
 				in.DestObservedAt = m.DestObservedAt
 			}
 			s.data.Mappings[i] = in
-			return in, s.flushLocked()
+			return in, nil
 		}
 	}
 	if in.ID == "" {
@@ -445,7 +477,7 @@ func (s *Store) UpsertMapping(in ProductMapping) (ProductMapping, error) {
 	in.CreatedAt = now
 	in.UpdatedAt = now
 	s.data.Mappings = append(s.data.Mappings, in)
-	return in, s.flushLocked()
+	return in, nil
 }
 
 func (s *Store) ListOrderMappings(connectionID, destShopID string) []OrderMapping {

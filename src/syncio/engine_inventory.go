@@ -104,6 +104,7 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 
 		pairs := e.inventoryPairs(conn, destID, srcIdx, destIdx)
 		now := time.Now().UTC()
+		var remembered []ProductMapping
 		for _, p := range pairs {
 			srcQty, srcAt, srcKnown := qtyFor(srcLevels, p.src)
 			destQty, destAt, destKnown := qtyFor(destLevels, p.dest)
@@ -127,7 +128,7 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 				d.Reason = plan.Reason
 				res.Deltas = append(res.Deltas, d)
 				if !dryRun {
-					e.rememberQty(conn, destID, p, srcQty, destQty, srcAt, destAt, srcKnown, destKnown, now)
+					remembered = append(remembered, rememberedQty(conn, destID, p, srcQty, destQty, srcAt, destAt, srcKnown, destKnown, now))
 				}
 				continue
 			}
@@ -187,7 +188,12 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 				newSrcAt = now
 				newSrcKnown = true
 			}
-			e.rememberQty(conn, destID, p, newSrc, newDest, newSrcAt, newDestAt, newSrcKnown, newDestKnown, now)
+			remembered = append(remembered, rememberedQty(conn, destID, p, newSrc, newDest, newSrcAt, newDestAt, newSrcKnown, newDestKnown, now))
+		}
+		if len(remembered) > 0 {
+			if _, err := e.Store.UpsertMappings(remembered); err != nil {
+				return res, fmt.Errorf("save inventory mappings: %w", err)
+			}
 		}
 	}
 	return res, nil
@@ -281,7 +287,7 @@ func (e *Engine) inventoryPairs(conn Connection, destID string, srcIdx, destIdx 
 	return pairs
 }
 
-func (e *Engine) rememberQty(conn Connection, destID string, p invPair, srcQty, destQty int32, srcAt, destAt time.Time, srcKnown, destKnown bool, now time.Time) {
+func rememberedQty(conn Connection, destID string, p invPair, srcQty, destQty int32, srcAt, destAt time.Time, srcKnown, destKnown bool, now time.Time) ProductMapping {
 	m := p.mapping
 	if !p.hasMapping {
 		m = ProductMapping{
@@ -311,7 +317,7 @@ func (e *Engine) rememberQty(conn Connection, destID string, p invPair, srcQty, 
 	}
 	synced := now.UTC()
 	m.LastSyncedAt = &synced
-	_, _ = e.Store.UpsertMapping(m)
+	return m
 }
 
 func createInputFromRef(src variantRef, status string, toggles map[string]bool) CreateProductInput {

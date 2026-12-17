@@ -67,6 +67,88 @@ func TestSyncInventoryAppliesSet(t *testing.T) {
 	if res.Applied != 1 || setCalls != 1 {
 		t.Fatalf("res=%+v setCalls=%d", res, setCalls)
 	}
+	saved := store.ListMappings(conn.ID, "dest")
+	if len(saved) != 1 || saved[0].LastDestQty == nil || *saved[0].LastDestQty != 5 {
+		t.Fatalf("mapping=%+v", saved)
+	}
+}
+
+func TestSyncInventorySavesSkippedPairsTogether(t *testing.T) {
+	var setCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "catalog.inventory_write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/products" && r.URL.Query().Get("govel_shop_id") == "src":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"products": []ShopifyProduct{{
+					ID: 1,
+					Variants: []ShopifyVariant{
+						{ID: 11, SKU: "A", InventoryQuantity: 3},
+						{ID: 12, SKU: "B", InventoryQuantity: 8},
+					},
+				}},
+			})
+		case r.URL.Path == "/api/products" && r.URL.Query().Get("govel_shop_id") == "dest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"products": []ShopifyProduct{{
+					ID: 2,
+					Variants: []ShopifyVariant{
+						{ID: 21, SKU: "A", InventoryQuantity: 3},
+						{ID: 22, SKU: "B", InventoryQuantity: 8},
+					},
+				}},
+			})
+		case r.URL.Path == "/api/inventory/levels":
+			http.NotFound(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/inventory/set":
+			setCalls++
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, InventorySyncEnabled: true, InventoryDirection: "source_to_dest",
+		MatchBySKU: true, MatchByBarcode: false,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.SyncInventory(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Skipped != 2 || res.Applied != 0 || setCalls != 0 {
+		t.Fatalf("res=%+v setCalls=%d", res, setCalls)
+	}
+	saved := store.ListMappings(conn.ID, "dest")
+	if len(saved) != 2 {
+		t.Fatalf("mappings=%d", len(saved))
+	}
+	got := map[string]int32{}
+	for _, m := range saved {
+		if m.LastSyncedAt == nil || m.LastSourceQty == nil {
+			t.Fatalf("missing snapshot: %+v", m)
+		}
+		got[m.MatchKey] = *m.LastSourceQty
+	}
+	if got["a"] != 3 || got["b"] != 8 {
+		t.Fatalf("qty=%v", got)
+	}
 }
 
 func TestSyncProductsCreateMissing(t *testing.T) {

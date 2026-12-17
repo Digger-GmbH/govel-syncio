@@ -121,3 +121,47 @@ func TestUpsertRejectsBothMatchFlagsOff(t *testing.T) {
 		t.Fatalf("rejected save changed stored flags: %+v", got)
 	}
 }
+
+func TestUpsertMappingsWritesBothRows(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dst"},
+		Enabled: true, InventorySyncEnabled: true, MatchBySKU: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qtyA, qtyB := int32(4), int32(9)
+	saved, err := store.UpsertMappings([]ProductMapping{
+		{ConnectionID: c.ID, DestinationShopID: "dst", MatchKey: "a", MatchKind: "sku", LastSourceQty: &qtyA},
+		{ConnectionID: c.ID, DestinationShopID: "dst", MatchKey: "b", MatchKind: "sku", LastSourceQty: &qtyB},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 2 || saved[0].ID == "" || saved[1].ID == "" || saved[0].ID == saved[1].ID {
+		t.Fatalf("saved=%+v", saved)
+	}
+	list := store.ListMappings(c.ID, "dst")
+	if len(list) != 2 {
+		t.Fatalf("mappings=%d", len(list))
+	}
+	qtyA = 7
+	if _, err := store.UpsertMappings([]ProductMapping{
+		{ConnectionID: c.ID, DestinationShopID: "dst", MatchKey: "a", MatchKind: "sku", LastSourceQty: &qtyA},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var gotA int32
+	for _, m := range store.ListMappings(c.ID, "dst") {
+		if m.MatchKey == "a" && m.LastSourceQty != nil {
+			gotA = *m.LastSourceQty
+		}
+	}
+	if gotA != 7 || len(store.ListMappings(c.ID, "dst")) != 2 {
+		t.Fatalf("updated list=%+v", store.ListMappings(c.ID, "dst"))
+	}
+}
