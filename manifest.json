@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.3.13",
+    "version": "0.3.14",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -379,6 +379,7 @@
         "assets/admin/connections-entry.js",
         "assets/admin/syncio-dashboard.js",
         "assets/admin/syncio-dashboard-entry.js",
+        "assets/admin/products.js",
         "assets/admin/govel-syncio-admin.js"
       ],
       "css": ["assets/admin/govel-syncio-admin.css"]
@@ -397,7 +398,7 @@
           "entryFunction": "mountSyncioDashboard",
           "assets": {
             "basePath": "assets/admin",
-            "js": ["syncio-dashboard-entry.js?v=0.3.13", "syncio-dashboard.js", "api.js"],
+            "js": ["syncio-dashboard-entry.js?v=0.3.14", "syncio-dashboard.js", "products.js", "api.js"],
             "css": ["govel-syncio-admin.css"]
           }
         }
@@ -415,7 +416,7 @@
           "entryFunction": "mountSyncioConnections",
           "assets": {
             "basePath": "assets/admin",
-            "js": ["connections-entry.js?v=0.3.13", "connections.js", "api.js"],
+            "js": ["connections-entry.js?v=0.3.14", "connections.js", "api.js"],
             "css": ["govel-syncio-admin.css"]
           }
         }

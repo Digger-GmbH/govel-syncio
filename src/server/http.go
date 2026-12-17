@@ -46,6 +46,12 @@ func NewHTTPServer(store *syncio.Store, engine *syncio.Engine, shopify *syncio.S
 	h.Mux.HandleFunc("/api/jobs/forward-orders", h.handleForwardOrders)
 	h.Mux.HandleFunc("/api/jobs/sync-fulfillments", h.handleSyncFulfillments)
 	h.Mux.HandleFunc("/api/order-mappings", h.handleOrderMappings)
+	h.Mux.HandleFunc("/api/products", h.handleProductList)
+	h.Mux.HandleFunc("/api/products/map", h.handleMapOneProduct)
+	h.Mux.HandleFunc("/api/products/sync", h.handleSyncOneProduct)
+	h.Mux.HandleFunc("/api/products/vendor-check", h.handleVendorMappingCheck)
+	h.Mux.HandleFunc("/api/products/vendor-map", h.handleMapVendor)
+	h.Mux.HandleFunc("/api/products/vendor-sync", h.handleSyncVendor)
 	if staticDir != "" {
 		fs := http.FileServer(http.Dir(staticDir))
 		h.Mux.Handle("/assets/", http.StripPrefix("/assets/", fs))
@@ -237,8 +243,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.13";
-const LOCAL = "/assets/admin/connections.js?v=0.3.13";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.14";
+const LOCAL = "/assets/admin/connections.js?v=0.3.14";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {
@@ -628,6 +634,130 @@ func (h *HTTPServer) handleForwardOrders(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	res, err := h.Engine.ForwardOrders(r.Context(), body.ConnectionID, body.DryRun)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type productActionBody struct {
+	ConnectionID      string `json:"connection_id"`
+	DestinationShopID string `json:"destination_shop_id"`
+	SourceProductID   string `json:"source_product_id"`
+	Vendor            string `json:"vendor"`
+}
+
+func readProductAction(r *http.Request) (productActionBody, error) {
+	var body productActionBody
+	err := json.NewDecoder(r.Body).Decode(&body)
+	return body, err
+}
+
+func (h *HTTPServer) handleProductList(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodOptions {
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	q := r.URL.Query()
+	rows, err := h.Engine.ListProducts(r.Context(), q.Get("connection_id"), q.Get("destination_shop_id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if rows == nil {
+		rows = []syncio.ProductListRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"products": rows})
+}
+
+func (h *HTTPServer) handleMapOneProduct(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := readProductAction(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := h.Engine.MapOneProduct(r.Context(), body.ConnectionID, body.DestinationShopID, body.SourceProductID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPServer) handleSyncOneProduct(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := readProductAction(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := h.Engine.SyncOneProduct(r.Context(), body.ConnectionID, body.DestinationShopID, body.SourceProductID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPServer) handleVendorMappingCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := readProductAction(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	check, err := h.Engine.CheckVendorMapping(r.Context(), body.ConnectionID, body.DestinationShopID, body.Vendor)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, check)
+}
+
+func (h *HTTPServer) handleMapVendor(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := readProductAction(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := h.Engine.MapVendor(r.Context(), body.ConnectionID, body.DestinationShopID, body.Vendor)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *HTTPServer) handleSyncVendor(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	body, err := readProductAction(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := h.Engine.SyncVendor(r.Context(), body.ConnectionID, body.DestinationShopID, body.Vendor)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
