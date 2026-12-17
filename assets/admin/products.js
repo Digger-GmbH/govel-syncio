@@ -1,4 +1,4 @@
-import { createApi, el, formatTs } from "./api.js?v=0.3.18";
+import { createApi, el, formatTs } from "./api.js?v=0.3.19";
 
 const STATUS_LABEL = {
   synced: "Synced",
