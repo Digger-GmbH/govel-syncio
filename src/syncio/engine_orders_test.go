@@ -79,6 +79,81 @@ func TestForwardOrdersCreatesSourceOrder(t *testing.T) {
 	}
 }
 
+func TestForwardSkipsPartiallyPaid(t *testing.T) {
+	if !isPaidFinancial("paid") || !isPaidFinancial(" PAID ") {
+		t.Fatal("paid")
+	}
+	if isPaidFinancial("partially_paid") || isPaidFinancial("pending") || isPaidFinancial("voided") {
+		t.Fatal("only financial status paid is forwarded")
+	}
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("financial_status") == "partially_paid" {
+				t.Errorf("forward listed partially_paid orders")
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			if r.URL.Query().Get("govel_shop_id") == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{
+					{ID: 1001, Name: "#1001", FinancialStatus: "paid", LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1}}},
+					{ID: 1002, Name: "#1002", FinancialStatus: "partially_paid", LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1}}},
+				},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			posts++
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#S5001"})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 5}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertMapping(ProductMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest", MatchKey: "SKU1", MatchKind: "sku",
+		SourceVariantID: "11", DestVariantID: "22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Applied != 1 || res.Skipped != 1 || posts != 1 {
+		t.Fatalf("res=%+v posts=%d", res, posts)
+	}
+	if len(res.Actions) != 2 || res.Actions[1].Reason != "financial_status not paid" || res.Actions[1].DestOrderID != "1002" {
+		t.Fatalf("actions=%+v", res.Actions)
+	}
+}
+
 func TestSyncFulfillmentsCreatesDestFulfillment(t *testing.T) {
 	var fulfillCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
