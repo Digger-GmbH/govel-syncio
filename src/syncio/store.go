@@ -129,9 +129,13 @@ type OrderMapping struct {
 	LastTrackingNumber  string     `json:"last_tracking_number,omitempty"`
 	LastFulfillmentSync *time.Time `json:"last_fulfillment_sync,omitempty"`
 	// DestInProgress is set after the destination order's fulfillment status is in progress.
-	DestInProgress bool      `json:"dest_in_progress,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	DestInProgress bool `json:"dest_in_progress,omitempty"`
+	// PartialFulfillments is a JSON list of missing lines sent as their own ffhead
+	// orders. Each entry is the fulfillment record for that single item on the
+	// original ffhead order (SourceOrderID). Items already on that order are not listed.
+	PartialFulfillments string    `json:"partial_fulfillments,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	UpdatedAt           time.Time `json:"updated_at"`
 }
 
 type storeFile struct {
