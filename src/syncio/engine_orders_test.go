@@ -192,3 +192,171 @@ func TestForwardOrdersDryRunSkipsWrite(t *testing.T) {
 		t.Fatalf("res=%+v posts=%d", res, posts)
 	}
 }
+
+func TestOrderNumberTagMatchAndForwardTags(t *testing.T) {
+	if orderNumberKey(" #FW72421 ") != "FW72421" || orderNumberKey("#16334") != "16334" {
+		t.Fatalf("keys %q %q", orderNumberKey(" #FW72421 "), orderNumberKey("#16334"))
+	}
+	idx := indexOrdersByNumberTag([]ShopifyOrder{{
+		ID: 900, Name: "#S900", Tags: "#FW72421, frei-wild-shop-c1u3nst0.myshopify.com, Express",
+	}})
+	found, ok := idx["FW72421"]
+	if !ok || found.ID != 900 {
+		t.Fatalf("indexed %#v %v", found, ok)
+	}
+	if _, ok := idx["Express"]; !ok {
+		t.Fatal("expected other tags to stay searchable")
+	}
+	tags := forwardSourceTags("Express", "#FW72421", "frei-wild-shop-c1u3nst0.myshopify.com")
+	if tags != "Express,#FW72421,frei-wild-shop-c1u3nst0.myshopify.com,syncio,forwarded" {
+		t.Fatalf("tags %q", tags)
+	}
+	again := forwardSourceTags("#FW72421,syncio,forwarded", "#FW72421", "frei-wild-shop-c1u3nst0.myshopify.com")
+	if strings.Count(again, "syncio") != 1 || strings.Count(again, "#FW72421") != 1 {
+		t.Fatalf("duplicate tags %q", again)
+	}
+	if myshopifyHost("https://FFHead.myshopify.com/") != "ffhead.myshopify.com" {
+		t.Fatalf("host %q", myshopifyHost("https://FFHead.myshopify.com/"))
+	}
+	if myshopifyHost("frei-wild-shop-c1u3nst0") != "frei-wild-shop-c1u3nst0.myshopify.com" {
+		t.Fatalf("handle %q", myshopifyHost("frei-wild-shop-c1u3nst0"))
+	}
+}
+
+func TestForwardSkipsSourceOrderTaggedWithDestNumber(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"orders": []ShopifyOrder{{
+						ID: 900, Name: "#S900",
+						Tags: "#FW72421, frei-wild-shop-c1u3nst0.myshopify.com",
+					}},
+				})
+				return
+			}
+			if r.URL.Query().Get("financial_status") == "partially_paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 72421, Name: "#FW72421", FinancialStatus: "paid",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			posts++
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 0 || res.Applied != 0 || res.Skipped != 1 {
+		t.Fatalf("res=%+v posts=%d", res, posts)
+	}
+	if res.Actions[0].Reason == "" || res.Actions[0].SourceOrderID != "900" {
+		t.Fatalf("action %+v", res.Actions[0])
+	}
+	maps := store.ListOrderMappings(conn.ID, "dest")
+	if len(maps) != 1 || maps[0].SourceOrderID != "900" || maps[0].DestOrderName != "#FW72421" {
+		t.Fatalf("mappings=%+v", maps)
+	}
+}
+
+func TestForwardTagsCreatedOrderWithDestNumberAndShop(t *testing.T) {
+	var createdBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/shops":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"shops": []ShopifyShop{{ID: "dest", ShopDomain: "https://frei-wild-shop-c1u3nst0.myshopify.com/"}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" || r.URL.Query().Get("financial_status") == "partially_paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 1001, Name: "#1001", Email: "a@b.c", FinancialStatus: "paid", Tags: "Express",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1, SKU: "SKU1", Title: "Tee"}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			_ = json.NewDecoder(r.Body).Decode(&createdBody)
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#S5001"})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 5}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertMapping(ProductMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest", MatchKey: "SKU1", MatchKind: "sku",
+		SourceVariantID: "11", DestVariantID: "22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Applied != 1 {
+		t.Fatalf("res=%+v", res)
+	}
+	tags, _ := createdBody["tags"].(string)
+	for _, want := range []string{"#1001", "frei-wild-shop-c1u3nst0.myshopify.com", "syncio", "forwarded", "Express"} {
+		if !strings.Contains(tags, want) {
+			t.Fatalf("tags %q missing %q", tags, want)
+		}
+	}
+}
