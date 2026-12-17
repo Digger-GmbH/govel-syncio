@@ -1,7 +1,9 @@
 # Multi-stage Dockerfile
 FROM golang:1.22 AS builder
 
-WORKDIR /workspace
+# Kaniko mounts the build context read-only at /workspace. A WORKDIR of
+# /workspace makes `COPY . .` chown that mount and the build fails.
+WORKDIR /src
 
 COPY go.mod go.sum* ./
 RUN if [ -f go.mod ]; then go mod download; fi
@@ -9,7 +11,7 @@ RUN if [ -f go.mod ]; then go mod download; fi
 COPY . .
 
 ENV CGO_ENABLED=0
-RUN go build -ldflags="-s -w" -o /workspace/govel-syncio ./src
+RUN go build -ldflags="-s -w" -o /src/govel-syncio ./src
 
 FROM alpine:latest
 
@@ -17,10 +19,10 @@ RUN apk --no-cache add ca-certificates
 
 WORKDIR /app
 
-COPY --from=builder /workspace/govel-syncio /app/govel-syncio
-COPY --from=builder /workspace/assets /app/assets
-COPY --from=builder /workspace/views /app/views
-COPY --from=builder /workspace/manifest.json /app/manifest.json
+COPY --from=builder /src/govel-syncio /app/govel-syncio
+COPY --from=builder /src/assets /app/assets
+COPY --from=builder /src/views /app/views
+COPY --from=builder /src/manifest.json /app/manifest.json
 
 RUN mkdir -p /app/data
 
