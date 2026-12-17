@@ -52,12 +52,16 @@ type Connection struct {
 	// MatchBySKU and MatchByBarcode select the variant key.
 	// Both on: SKU and barcode must both match. Either one on: that field only.
 	// At least one must be on. A new connection defaults to both on.
-	MatchBySKU            bool            `json:"match_by_sku"`
-	MatchByBarcode        bool            `json:"match_by_barcode"`
-	CreateMissingProducts bool            `json:"create_missing_products"`
-	AttributeToggles      map[string]bool `json:"attribute_toggles"`
-	CreatedAt             time.Time       `json:"created_at"`
-	UpdatedAt             time.Time       `json:"updated_at"`
+	MatchBySKU            bool `json:"match_by_sku"`
+	MatchByBarcode        bool `json:"match_by_barcode"`
+	CreateMissingProducts bool `json:"create_missing_products"`
+	// VendorShops says which vendors belong to which shop. A shop lists every
+	// row with its shop id. Each row can carry tag rules. Nil on update keeps
+	// the stored rows. An empty list clears them.
+	VendorShops      []VendorShop    `json:"vendor_shops,omitempty"`
+	AttributeToggles map[string]bool `json:"attribute_toggles"`
+	CreatedAt        time.Time       `json:"created_at"`
+	UpdatedAt        time.Time       `json:"updated_at"`
 }
 
 // Destination is one destination shop and its own order-forward rules.
@@ -271,7 +275,11 @@ func normalizeConnection(c Connection, isCreate bool) (Connection, error) {
 	if c.DestinationShopIDs == nil {
 		c.DestinationShopIDs = []string{}
 	}
-	return normalizeDestinations(c)
+	c, err := normalizeDestinations(c)
+	if err != nil {
+		return c, err
+	}
+	return normalizeVendorShops(c)
 }
 
 func (s *Store) Upsert(in Connection) (Connection, error) {
@@ -292,6 +300,9 @@ func (s *Store) Upsert(in Connection) (Connection, error) {
 			}
 			if in.LocationLinks == nil {
 				in.LocationLinks = c.LocationLinks
+			}
+			if in.VendorShops == nil {
+				in.VendorShops = c.VendorShops
 			}
 			break
 		}

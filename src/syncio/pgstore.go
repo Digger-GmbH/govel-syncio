@@ -3,6 +3,7 @@ package syncio
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -67,6 +68,14 @@ func (s *Store) ensureSchema(ctx context.Context) error {
 			transfer_window_tz text,
 			created_at timestamptz NOT NULL DEFAULT now()
 		)`,
+		`CREATE TABLE IF NOT EXISTS govel_syncio_vendor_shop (
+			id uuid PRIMARY KEY,
+			connection_id uuid NOT NULL REFERENCES govel_syncio_connection(id) ON DELETE CASCADE,
+			vendor text NOT NULL,
+			shop_id uuid NOT NULL,
+			tag_rules jsonb NOT NULL DEFAULT '[]'
+		)`,
+		`ALTER TABLE govel_syncio_vendor_shop ADD COLUMN IF NOT EXISTS tag_rules jsonb NOT NULL DEFAULT '[]'`,
 		`CREATE TABLE IF NOT EXISTS govel_syncio_attribute_toggle (
 			id uuid PRIMARY KEY,
 			connection_id uuid NOT NULL REFERENCES govel_syncio_connection(id) ON DELETE CASCADE,
@@ -281,6 +290,7 @@ func (s *Store) savePostgres() error {
 		"govel_syncio_sync_cursor",
 		"govel_syncio_location_map",
 		"govel_syncio_attribute_toggle",
+		"govel_syncio_vendor_shop",
 		"govel_syncio_connection_destination",
 		"govel_syncio_connection",
 	} {
@@ -340,6 +350,27 @@ func (s *Store) savePostgres() error {
 				c.UpdatedAt.UTC(),
 			); err != nil {
 				return fmt.Errorf("insert destination: %w", err)
+			}
+		}
+		for _, row := range c.VendorShops {
+			shopID, err := requireUUID(row.ShopID, "vendor_shop.shop_id")
+			if err != nil {
+				return err
+			}
+			rules := row.TagRules
+			if rules == nil {
+				rules = []string{}
+			}
+			rawRules, err := json.Marshal(rules)
+			if err != nil {
+				return fmt.Errorf("insert vendor shop: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO govel_syncio_vendor_shop (id, connection_id, vendor, shop_id, tag_rules)
+				VALUES ($1,$2,$3,$4,$5::jsonb)`,
+				newID(), c.ID, row.Vendor, shopID, string(rawRules),
+			); err != nil {
+				return fmt.Errorf("insert vendor shop: %w", err)
 			}
 		}
 		for attr, on := range c.AttributeToggles {
@@ -518,6 +549,36 @@ func (s *Store) loadPostgres(ctx context.Context) error {
 		return err
 	}
 	drows.Close()
+
+	vrows, err := s.db.QueryContext(ctx, `SELECT connection_id, vendor, shop_id, tag_rules FROM govel_syncio_vendor_shop`)
+	if err != nil {
+		return err
+	}
+	for vrows.Next() {
+		var connID, vendor, shopID string
+		var rawRules []byte
+		if err := vrows.Scan(&connID, &vendor, &shopID, &rawRules); err != nil {
+			vrows.Close()
+			return err
+		}
+		var rules []string
+		if len(rawRules) > 0 {
+			if err := json.Unmarshal(rawRules, &rules); err != nil {
+				vrows.Close()
+				return fmt.Errorf("vendor tag rules: %w", err)
+			}
+		}
+		if c := byID[connID]; c != nil {
+			c.VendorShops = append(c.VendorShops, VendorShop{
+				Vendor: vendor, ShopID: govelShopID(shopID), TagRules: rules,
+			})
+		}
+	}
+	if err := vrows.Err(); err != nil {
+		vrows.Close()
+		return err
+	}
+	vrows.Close()
 
 	arows, err := s.db.QueryContext(ctx, `SELECT connection_id, attribute, enabled FROM govel_syncio_attribute_toggle`)
 	if err != nil {

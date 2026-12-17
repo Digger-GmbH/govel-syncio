@@ -2,7 +2,7 @@
   "schemaVersion": "0.1.0",
   "plugin": {
     "id": "govelSyncio",
-    "version": "0.3.10",
+    "version": "0.3.11",
     "name": "govel-syncio",
     "description": "Multi-shop Shopify inventory and product sync for Govel. Consumer of govel-shopify shops; connections, mappings, sync jobs, and Syncio Space dashboard live here — not in core.",
     "authors": [
@@ -158,6 +158,35 @@
             {
               "name": "govel_syncio_connection_destination__uniq",
               "columns": ["connection_id", "destination_shop_id"],
+              "unique": true,
+              "method": "btree"
+            }
+          ]
+        },
+        {
+          "name": "govel_syncio_vendor_shop",
+          "columns": [
+            { "name": "id", "type": "uuid", "nullable": false, "default": "gen_random_uuid()" },
+            {
+              "name": "connection_id",
+              "type": "uuid",
+              "nullable": false,
+              "references": {
+                "table": "govel_syncio_connection",
+                "column": "id",
+                "onDelete": "cascade",
+                "onUpdate": "cascade"
+              }
+            },
+            { "name": "vendor", "type": "text", "nullable": false, "description": "Shopify product vendor. One shop owns every row with its shop_id, so it can list several vendors. One vendor still belongs to one shop. Matching ignores case and surrounding space." },
+            { "name": "shop_id", "type": "uuid", "nullable": false, "description": "govel shop that owns this vendor. The source shop keeps every product that matches no row. A destination receives a product only when a row for this shop matches it." },
+            { "name": "tag_rules", "type": "jsonb", "nullable": false, "default": "'[]'", "description": "JSON array of tag rules owned by this vendor. A rule matches when the product vendor equals it or a product tag equals it. Frei Wild members area is the rule fwsc." }
+          ],
+          "primaryKey": { "columns": ["id"], "name": "govel_syncio_vendor_shop__id__pk" },
+          "indexes": [
+            {
+              "name": "govel_syncio_vendor_shop__uniq",
+              "columns": ["connection_id", "vendor"],
               "unique": true,
               "method": "btree"
             }
@@ -368,7 +397,7 @@
           "entryFunction": "mountSyncioDashboard",
           "assets": {
             "basePath": "assets/admin",
-            "js": ["syncio-dashboard-entry.js?v=0.3.7", "syncio-dashboard.js", "api.js"],
+            "js": ["syncio-dashboard-entry.js?v=0.3.11", "syncio-dashboard.js", "api.js"],
             "css": ["govel-syncio-admin.css"]
           }
         }
@@ -386,7 +415,7 @@
           "entryFunction": "mountSyncioConnections",
           "assets": {
             "basePath": "assets/admin",
-            "js": ["connections-entry.js?v=0.3.7", "connections.js", "api.js"],
+            "js": ["connections-entry.js?v=0.3.11", "connections.js", "api.js"],
             "css": ["govel-syncio-admin.css"]
           }
         }

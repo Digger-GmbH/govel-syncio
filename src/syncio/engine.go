@@ -231,6 +231,9 @@ func (e *Engine) mapProductsBySku(ctx context.Context, connectionID, destShopID 
 		seenSource := map[string]bool{}
 
 		for key, src := range srcIdx.match {
+			if !destinationOwnsProduct(conn, destID, src.Vendor, src.Tags) {
+				continue
+			}
 			kind, raw := splitIndexKey(key)
 			dest, ok := destIdx.match[key]
 			if !ok {
@@ -451,6 +454,14 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 				})
 				continue
 			}
+			if !destinationOwnsProduct(conn, destID, src.Vendor, src.Tags) {
+				res.Skipped++
+				res.Actions = append(res.Actions, ProductSyncAction{
+					MatchKey: m.MatchKey, DestinationShopID: destID,
+					Action: "skip", Reason: "vendor not assigned to this shop",
+				})
+				continue
+			}
 			for key, ref := range srcIdx.match {
 				if ref.VariantID == src.VariantID {
 					mappedKeys[key] = true
@@ -493,6 +504,15 @@ func (e *Engine) syncProducts(ctx context.Context, connectionID string, dryRun b
 		seenCreate := map[string]bool{}
 		for key, src := range srcIdx.match {
 			if mappedKeys[key] {
+				continue
+			}
+			if !destinationOwnsProduct(conn, destID, src.Vendor, src.Tags) {
+				res.Skipped++
+				_, raw := splitIndexKey(key)
+				res.Actions = append(res.Actions, ProductSyncAction{
+					MatchKey: raw, DestinationShopID: destID,
+					Action: "skip", Reason: "vendor not assigned to this shop",
+				})
 				continue
 			}
 			kind, raw := splitIndexKey(key)

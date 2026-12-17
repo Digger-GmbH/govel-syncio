@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.7";
+import { createApi, el } from "./api.js?v=0.3.11";
 
 const emptyForm = () => ({
   name: "",
@@ -18,6 +18,7 @@ const emptyForm = () => ({
   match_by_sku: true,
   match_by_barcode: true,
   create_missing_products: false,
+  vendor_shops: [],
   attribute_toggles: {},
 });
 
@@ -131,10 +132,22 @@ export function mount(root, { apiBase, onBack } = {}) {
           transfer_window_tz: start ? String(row.tz || "Europe/Berlin").trim() : "",
         });
       }
+      const vendorShops = [];
+      for (const row of state.form.vendor_shops || []) {
+        const vendor = String((row && row.vendor) || "").trim();
+        const shopId = String((row && row.shop_id) || "").trim();
+        const tagRules = String((row && row.tag_rules_text) || "")
+          .split(",")
+          .map((part) => part.trim())
+          .filter(Boolean);
+        if (!vendor && !shopId && tagRules.length === 0) continue;
+        vendorShops.push({ vendor, shop_id: shopId, tag_rules: tagRules });
+      }
       const body = {
         ...rest,
         destination_shop_ids: destinationShopIds,
         destinations,
+        vendor_shops: vendorShops,
         location_links: locationLinksForSave(destinationShopIds, sourceLocationId, destLocations),
       };
       if (state.selectedId) body.id = state.selectedId;
@@ -191,6 +204,11 @@ export function mount(root, { apiBase, onBack } = {}) {
       match_by_sku: !!c.match_by_sku,
       match_by_barcode: !!c.match_by_barcode,
       create_missing_products: !!c.create_missing_products,
+      vendor_shops: (c.vendor_shops || []).map((row) => ({
+        vendor: (row && row.vendor) || "",
+        shop_id: (row && row.shop_id) || "",
+        tag_rules_text: Array.isArray(row && row.tag_rules) ? row.tag_rules.join(", ") : "",
+      })),
       attribute_toggles: { ...(c.attribute_toggles || {}) },
     };
     state.notice = "";
@@ -538,6 +556,56 @@ export function mount(root, { apiBase, onBack } = {}) {
                 }),
               ])
             )),
+          ]),
+          el("div", { className: "form-row" }, [
+            el("label", { text: "Vendor ownership" }),
+            el("p", {
+              className: "hint",
+              text: "The source shop keeps every product that is not assigned. A shop can own several vendors. Each vendor can list tag rules, comma-separated. A rule matches the product vendor or a product tag. Frei Wild members area is fwsc.",
+            }),
+            ...(state.form.vendor_shops || []).map((row, index) =>
+              el("div", { className: "dest-row" }, [
+                el("input", {
+                  value: row.vendor || "",
+                  placeholder: "Vendor",
+                  onInput: (e) => {
+                    const next = [...(state.form.vendor_shops || [])];
+                    next[index] = { ...next[index], vendor: e.target.value };
+                    state.form.vendor_shops = next;
+                  },
+                }),
+                shopSelect(row.shop_id || "", (v) => {
+                  const next = [...(state.form.vendor_shops || [])];
+                  next[index] = { ...next[index], shop_id: v };
+                  state.form.vendor_shops = next;
+                }, "Shop"),
+                el("input", {
+                  value: row.tag_rules_text || "",
+                  placeholder: "Tag rules, e.g. fwsc",
+                  onInput: (e) => {
+                    const next = [...(state.form.vendor_shops || [])];
+                    next[index] = { ...next[index], tag_rules_text: e.target.value };
+                    state.form.vendor_shops = next;
+                  },
+                }),
+                el("button", {
+                  type: "button",
+                  text: "Remove",
+                  onClick: () => {
+                    state.form.vendor_shops = (state.form.vendor_shops || []).filter((_, i) => i !== index);
+                    render();
+                  },
+                }),
+              ])
+            ),
+            el("button", {
+              type: "button",
+              text: "Add vendor",
+              onClick: () => {
+                state.form.vendor_shops = [...(state.form.vendor_shops || []), { vendor: "", shop_id: state.form.source_shop_id || "", tag_rules_text: "" }];
+                render();
+              },
+            }),
           ]),
           el("div", { className: "form-row checks" }, [
             check("Enabled", state.form.enabled, (v) => { state.form.enabled = v; }),
