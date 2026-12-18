@@ -1,4 +1,4 @@
-import { createApi, el } from "./api.js?v=0.3.22";
+import { createApi, el } from "./api.js?v=0.3.23";
 
 const emptyForm = () => ({
   name: "",

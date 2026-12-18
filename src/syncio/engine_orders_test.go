@@ -390,6 +390,13 @@ func TestOrderNumberTagMatchAndForwardTags(t *testing.T) {
 	if myshopifyHost("frei-wild-shop-c1u3nst0") != "frei-wild-shop-c1u3nst0.myshopify.com" {
 		t.Fatalf("handle %q", myshopifyHost("frei-wild-shop-c1u3nst0"))
 	}
+	short := ShopifyOrder{Tags: "#FW71579, frei-wild-shop-c1u3nst0, Standard"}
+	if !orderHasShopTag(short, "frei-wild-shop-c1u3nst0.myshopify.com") || !orderHasNumberTag(short, "FW71579") {
+		t.Fatal("historical ffhead tags should match the myshopify host")
+	}
+	if orderHasShopTag(ShopifyOrder{Tags: "Standard, shop_freiwild"}, "frei-wild-shop-c1u3nst0.myshopify.com") {
+		t.Fatal("unrelated tags matched the shop")
+	}
 }
 
 func TestForwardSkipsSourceOrderTaggedWithDestNumber(t *testing.T) {
@@ -527,5 +534,142 @@ func TestForwardTagsCreatedOrderWithDestNumberAndShop(t *testing.T) {
 		if !strings.Contains(tags, want) {
 			t.Fatalf("tags %q missing %q", tags, want)
 		}
+	}
+}
+
+func TestForwardSkipsTaggedOrderMissingFromCache(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/shops":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"shops": []ShopifyShop{{ID: "dest", ShopDomain: "frei-wild-shop-c1u3nst0.myshopify.com"}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" && r.URL.Query().Get("tag") == "#FW71579" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"orders": []ShopifyOrder{
+						{ID: 10719, Name: "#10719", Tags: "#FW71579, frei-wild-shop-c1u3nst0.myshopify.com, syncio"},
+						{ID: 8918, Name: "#8918", Tags: "#FW71579, frei-wild-shop-c1u3nst0, Standard"},
+					},
+				})
+				return
+			}
+			if r.URL.Query().Get("govel_shop_id") == "src" || r.URL.Query().Get("financial_status") == "partially_paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 71579, Name: "#FW71579", FinancialStatus: "paid",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1, SKU: "31176-9999-4900-XL"}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			posts++
+		case strings.HasSuffix(r.URL.Path, "/in-progress"):
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 0 || res.Applied != 0 || res.Skipped != 1 {
+		t.Fatalf("res=%+v posts=%d", res, posts)
+	}
+	if res.Actions[0].SourceOrderID != "8918" {
+		t.Fatalf("action %+v", res.Actions[0])
+	}
+}
+
+func TestForwardLoadsVariantStockPastLocationPage(t *testing.T) {
+	var variantQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/shops":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"shops": []ShopifyShop{{ID: "dest", ShopDomain: "frei-wild-shop-c1u3nst0.myshopify.com"}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" || r.URL.Query().Get("financial_status") == "partially_paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 72876, Name: "#FW72876", FinancialStatus: "paid",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1, SKU: "31217-9999-9000-M"}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 10750, Name: "#10750"})
+		case r.URL.Path == "/api/inventory/levels":
+			if r.URL.Query().Get("variant_id") != "" {
+				variantQuery = r.URL.RawQuery
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{{"VariantID": 11, "Available": 33}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"levels": []map[string]any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "118400287061", DestLocationID: "20",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertMapping(ProductMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest", MatchKey: "31217-9999-9000-M", MatchKind: "sku",
+		SourceVariantID: "11", DestVariantID: "22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Applied != 1 || res.Blocked != 0 {
+		t.Fatalf("res=%+v query %s", res, variantQuery)
+	}
+	if !strings.Contains(variantQuery, "variant_id=11") {
+		t.Fatalf("variant lookup %s", variantQuery)
 	}
 }
