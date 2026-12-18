@@ -210,6 +210,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 
 		variantMap := destVariantToSource(e.Store.ListMappings(conn.ID, destID))
 		levelCache := map[string]warehouseLevels{}
+		articleCache := map[string]bestandLookup{}
 
 		seen := map[int64]struct{}{}
 		for _, o := range orders {
@@ -364,16 +365,19 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 
 			lineItems := make([]CreateOrderLineItem, 0, len(o.LineItems))
 			unmapped := []string{}
+			lookupFailed := ""
 			for _, li := range o.LineItems {
-				destVar := strconv.FormatInt(li.VariantID, 10)
-				srcVar, ok := variantMap[destVar]
-				if !ok || srcVar == "" {
-					unmapped = append(unmapped, destVar)
-					continue
+				srcID, mapped := mappedSourceVariant(variantMap, li.VariantID)
+				if !mapped {
+					var err error
+					srcID, mapped, err = e.bestandSourceVariant(ctx, conn.SourceShopID, li.SKU, articleCache)
+					if err != nil {
+						lookupFailed = err.Error()
+						break
+					}
 				}
-				srcID, err := strconv.ParseInt(srcVar, 10, 64)
-				if err != nil || srcID == 0 {
-					unmapped = append(unmapped, destVar)
+				if !mapped || srcID == 0 {
+					unmapped = append(unmapped, unmappedLineLabel(li))
 					continue
 				}
 				qty := li.Quantity
@@ -383,6 +387,13 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				lineItems = append(lineItems, CreateOrderLineItem{
 					VariantID: srcID, Quantity: qty, Title: li.Title, Price: li.Price, SKU: li.SKU,
 				})
+			}
+			if lookupFailed != "" {
+				action.Action = "blocked"
+				action.Reason = "lookup ffhead article: " + lookupFailed
+				res.Blocked++
+				res.Actions = append(res.Actions, action)
+				continue
 			}
 			if len(unmapped) > 0 {
 				action.Action = "blocked"
