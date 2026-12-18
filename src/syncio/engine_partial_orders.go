@@ -50,19 +50,6 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 		return fmt.Errorf("list dest orders for partial sync %s: %w", destID, err)
 	}
 	variantMap := destVariantToSource(e.Store.ListMappings(conn.ID, destID))
-	var vendorByVariant map[int64]string
-	if len(conn.VendorShops) > 0 {
-		products, err := e.Shopify.ListAllProducts(ctx, destID)
-		if err != nil {
-			return fmt.Errorf("list dest products for partial sync %s: %w", destID, err)
-		}
-		vendorByVariant = map[int64]string{}
-		for _, p := range products {
-			for _, v := range p.Variants {
-				vendorByVariant[v.ID] = p.Vendor
-			}
-		}
-	}
 	seen := map[int64]struct{}{}
 	for _, dest := range orders {
 		if dest.ID == 0 {
@@ -106,7 +93,7 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 				Reason:            "fulfillment on original ffhead order " + strconv.FormatInt(original.ID, 10) + " failed: " + err.Error(),
 			})
 		}
-		missing := missingOrderLines(dest, original, sourceOrders, recorded, variantMap, conn, destID, vendorByVariant)
+		missing := missingOrderLines(dest, original, sourceOrders, recorded, variantMap)
 		if len(missing) == 0 {
 			continue
 		}
@@ -380,7 +367,7 @@ func originalFfheadOrder(sourceOrders []ShopifyOrder, mapping OrderMapping, dest
 	return ShopifyOrder{}, false
 }
 
-func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment, variantMap map[string]string, conn Connection, destID string, vendorByVariant map[int64]string) []missingLine {
+func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment, variantMap map[string]string) []missingLine {
 	have := coveredLineQty(original, sourceOrders, recorded)
 	type acc struct {
 		line missingLine
@@ -388,9 +375,6 @@ func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder,
 	want := map[string]*acc{}
 	var order []string
 	for _, li := range dest.LineItems {
-		if vendorByVariant != nil && !destinationOwnsProduct(conn, destID, vendorByVariant[li.VariantID]) {
-			continue
-		}
 		key, label := lineSyncKey(li)
 		if key == "" {
 			continue

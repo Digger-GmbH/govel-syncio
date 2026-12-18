@@ -20,7 +20,7 @@
   "use strict";
 
   var ASSET_BASE = "/public/plugins/govelSyncio/assets/admin";
-  var ASSET_VERSION = "0.3.21";
+  var ASSET_VERSION = "0.3.22";
   var DEFAULT_API_BASE = "/plugins/govelSyncio";
 
   function resolveRoot(containerId) {

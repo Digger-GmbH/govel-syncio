@@ -197,30 +197,16 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 	}
 
 	for _, destID := range conn.DestinationShopIDs {
-		orders, err := e.Shopify.ListAllOrders(ctx, destID, "open", "paid")
+		// Live open paid orders. The connector cache is a one-time snapshot and
+		// misses orders that were paid after it was filled. Vendor rows assign
+		// products for catalog sync; they do not decide which orders forward.
+		orders, err := e.Shopify.ListAllOrdersLive(ctx, destID, "open", "paid")
 		if err != nil {
 			return nil, fmt.Errorf("list dest orders %s: %w", destID, err)
 		}
 
 		variantMap := destVariantToSource(e.Store.ListMappings(conn.ID, destID))
 		levelCache := map[string]warehouseLevels{}
-		type ownedProduct struct {
-			vendor string
-			tags   string
-		}
-		var productByVariant map[int64]ownedProduct
-		if len(conn.VendorShops) > 0 {
-			products, err := e.Shopify.ListAllProducts(ctx, destID)
-			if err != nil {
-				return nil, fmt.Errorf("list dest products %s: %w", destID, err)
-			}
-			productByVariant = map[int64]ownedProduct{}
-			for _, p := range products {
-				for _, v := range p.Variants {
-					productByVariant[v.ID] = ownedProduct{vendor: p.Vendor, tags: p.Tags}
-				}
-			}
-		}
 
 		seen := map[int64]struct{}{}
 		for _, o := range orders {
@@ -339,22 +325,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 
 			lineItems := make([]CreateOrderLineItem, 0, len(o.LineItems))
 			unmapped := []string{}
-			omittedVendor := []string{}
 			for _, li := range o.LineItems {
-				if productByVariant != nil {
-					mark := productByVariant[li.VariantID]
-					if !destinationOwnsProduct(conn, destID, mark.vendor) {
-						label := li.SKU
-						if label == "" {
-							label = li.Title
-						}
-						if label == "" {
-							label = strconv.FormatInt(li.VariantID, 10)
-						}
-						omittedVendor = append(omittedVendor, label)
-						continue
-					}
-				}
 				destVar := strconv.FormatInt(li.VariantID, 10)
 				srcVar, ok := variantMap[destVar]
 				if !ok || srcVar == "" {
@@ -373,13 +344,6 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				lineItems = append(lineItems, CreateOrderLineItem{
 					VariantID: srcID, Quantity: qty, Title: li.Title, Price: li.Price, SKU: li.SKU,
 				})
-			}
-			if len(lineItems) == 0 && len(omittedVendor) > 0 && len(unmapped) == 0 {
-				action.Action = "skip"
-				action.Reason = "vendor not assigned to this shop: " + strings.Join(omittedVendor, ", ")
-				res.Skipped++
-				res.Actions = append(res.Actions, action)
-				continue
 			}
 			if len(unmapped) > 0 {
 				action.Action = "blocked"
@@ -425,16 +389,8 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			// create-once, so a later Frei Wild → ffhead pass sends every omitted
 			// SKU together on one new order and fulfills those items on this one.
 			omitNote := ""
-			if len(omittedVendor) > 0 {
-				omitNote = "vendor not assigned to this shop: " + strings.Join(omittedVendor, ", ")
-			}
 			if len(omitted) > 0 {
-				stockNote := "stock gate omitted lines without warehouse stock: " + strings.Join(omitted, ", ")
-				if omitNote != "" {
-					omitNote = omitNote + "; " + stockNote
-				} else {
-					omitNote = stockNote
-				}
+				omitNote = "stock gate omitted lines without warehouse stock: " + strings.Join(omitted, ", ")
 			}
 
 			res.Planned++
