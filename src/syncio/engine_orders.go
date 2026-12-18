@@ -101,6 +101,9 @@ func (e *Engine) warehouseLevels(ctx context.Context, conn Connection, destID st
 	// A failed or missing levels read is unknown stock. Do not fall back to the
 	// variant's inventory_quantity: that number is not this warehouse location.
 	levels, err = e.Shopify.ListInventoryLevels(ctx, shopID, locationID)
+	if levels == nil && err == nil {
+		levels = map[int64]inventoryLevel{}
+	}
 	cache[key] = warehouseLevels{levels: levels, err: err}
 	return shopID, locationID, levels, err
 }
@@ -315,6 +318,42 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 					continue
 				}
 			}
+			// The cached source list is the most recently updated orders only.
+			// A fulfilled ffhead order from weeks ago is not in it, so the check
+			// above misses an order that was already forwarded.
+			tagged, tagErr := e.liveTaggedSourceOrder(ctx, conn.SourceShopID, o.Name, shopHosts[destID])
+			if tagErr != nil {
+				action.Action = "blocked"
+				action.Reason = "lookup tagged source order: " + tagErr.Error()
+				res.Blocked++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
+			if tagged != nil && tagged.ID != 0 {
+				srcID := strconv.FormatInt(tagged.ID, 10)
+				action.SourceOrderID = srcID
+				action.SourceOrderName = tagged.Name
+				action.Action = "skip"
+				action.Reason = "already forwarded (source order tagged with destination order number)"
+				if !dryRun {
+					inProgress := e.markDestInProgress(ctx, destID, o.ID, &action)
+					if _, err := e.Store.UpsertOrderMapping(OrderMapping{
+						ConnectionID: conn.ID, DestinationShopID: destID,
+						DestOrderID: destOrderID, DestOrderName: o.Name,
+						SourceOrderID: srcID, SourceOrderName: tagged.Name,
+						DestInProgress: inProgress,
+					}); err != nil {
+						action.Action = "blocked"
+						action.Reason = "found tagged source order " + srcID + " but mapping save failed: " + err.Error()
+						res.Blocked++
+						res.Actions = append(res.Actions, action)
+						continue
+					}
+				}
+				res.Skipped++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
 			if len(o.LineItems) == 0 {
 				action.Action = "blocked"
 				action.Reason = "no line items"
@@ -372,6 +411,15 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				} else {
 					action.Reason = fmt.Sprintf("stock gate: warehouse inventory unknown at shop %s location %s: %s", shopID, locID, stockErr.Error())
 				}
+				res.Blocked++
+				res.Actions = append(res.Actions, action)
+				continue
+			}
+			// The location read is one page of 250. Newer SKUs are past that page
+			// and would be reported unknown even when the warehouse has quantity.
+			if err := e.fillMissingWarehouseVariants(ctx, shopID, locID, levels, lineItems); err != nil {
+				action.Action = "blocked"
+				action.Reason = fmt.Sprintf("stock gate: warehouse inventory unknown at shop %s location %s: %s", shopID, locID, err.Error())
 				res.Blocked++
 				res.Actions = append(res.Actions, action)
 				continue
@@ -650,6 +698,92 @@ func (e *Engine) sourceOrdersByNumberTag(ctx context.Context, sourceShopID strin
 		return nil, err
 	}
 	return indexOrdersByNumberTag(orders), nil
+}
+
+// liveTaggedSourceOrder finds an ffhead order Shopify already tagged with the
+// Frei Wild order number and the Frei Wild shop. The shop tag may be the
+// myshopify host or the bare handle used by the previous forwarder.
+// The oldest match is the original order, not a later duplicate.
+func (e *Engine) liveTaggedSourceOrder(ctx context.Context, sourceShopID, destName, shopHost string) (*ShopifyOrder, error) {
+	key := orderNumberKey(destName)
+	if key == "" || e == nil || e.Shopify == nil {
+		return nil, nil
+	}
+	orders, err := e.Shopify.ListOrdersByTag(ctx, sourceShopID, "#"+key)
+	if err != nil {
+		return nil, err
+	}
+	var best *ShopifyOrder
+	for i := range orders {
+		o := orders[i]
+		if o.ID == 0 || isPartialFollowUp(o) || !orderHasNumberTag(o, key) {
+			continue
+		}
+		if shopHost != "" && !orderHasShopTag(o, shopHost) {
+			continue
+		}
+		if best == nil || o.ID < best.ID {
+			cp := o
+			best = &cp
+		}
+	}
+	return best, nil
+}
+
+func orderHasNumberTag(o ShopifyOrder, key string) bool {
+	for _, tag := range splitOrderTags(o.Tags) {
+		if orderNumberKey(tag) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func orderHasShopTag(o ShopifyOrder, shopHost string) bool {
+	want := myshopifyHost(shopHost)
+	if want == "" {
+		return false
+	}
+	for _, tag := range splitOrderTags(o.Tags) {
+		if myshopifyHost(tag) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// fillMissingWarehouseVariants loads qty for mapped variants that were not on
+// the location page. It leaves the on-hold decision on the page result.
+func (e *Engine) fillMissingWarehouseVariants(ctx context.Context, shopID, locationID string, levels map[int64]inventoryLevel, lines []CreateOrderLineItem) error {
+	if e == nil || e.Shopify == nil || levels == nil {
+		return nil
+	}
+	seen := map[int64]struct{}{}
+	var missing []int64
+	for _, li := range lines {
+		if li.VariantID == 0 {
+			continue
+		}
+		if _, ok := levels[li.VariantID]; ok {
+			continue
+		}
+		if _, dup := seen[li.VariantID]; dup {
+			continue
+		}
+		seen[li.VariantID] = struct{}{}
+		missing = append(missing, li.VariantID)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	extra, err := e.Shopify.ListVariantInventoryLevels(ctx, shopID, locationID, missing)
+	if err != nil {
+		return err
+	}
+	for id, lv := range extra {
+		levels[id] = lv
+	}
+	return nil
 }
 
 func indexOrdersByNumberTag(orders []ShopifyOrder) map[string]ShopifyOrder {

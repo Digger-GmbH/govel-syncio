@@ -835,6 +835,24 @@ func (c *ShopifyClient) ListAllOrdersLive(ctx context.Context, govelShopID, stat
 	return c.listAllOrders(ctx, govelShopID, status, financialStatus, true)
 }
 
+// ListOrdersByTag reads one live Shopify page for a tag. The cached order list
+// does not contain every fulfilled ffhead order.
+func (c *ShopifyClient) ListOrdersByTag(ctx context.Context, govelShopID, tag string) ([]ShopifyOrder, error) {
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	q.Set("limit", "15")
+	q.Set("status", "any")
+	q.Set("live", "1")
+	q.Set("tag", tag)
+	var payload struct {
+		Orders []ShopifyOrder `json:"orders"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/orders", q, nil, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Orders, nil
+}
+
 func (c *ShopifyClient) listAllOrders(ctx context.Context, govelShopID, status, financialStatus string, live bool) ([]ShopifyOrder, error) {
 	var all []ShopifyOrder
 	page := ""
@@ -934,6 +952,57 @@ func (c *ShopifyClient) ListInventoryLevels(ctx context.Context, govelShopID, lo
 		if id != 0 {
 			out[id] = row
 		}
+	}
+	return out, nil
+}
+
+// ListVariantInventoryLevels reads warehouse qty for variants that were not on
+// the single location page. Missing from that page is not the same as qty 0.
+func (c *ShopifyClient) ListVariantInventoryLevels(ctx context.Context, govelShopID, locationID string, variantIDs []int64) (map[int64]inventoryLevel, error) {
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	q.Set("location_id", locationID)
+	for _, id := range variantIDs {
+		if id != 0 {
+			q.Add("variant_id", strconv.FormatInt(id, 10))
+		}
+	}
+	var payload struct {
+		Levels []struct {
+			VariantID      int64  `json:"VariantID"`
+			VariantIDLower int64  `json:"variant_id"`
+			Available      int32  `json:"Available"`
+			AvailableLower int32  `json:"available"`
+			UpdatedAt      string `json:"UpdatedAt"`
+			UpdatedAtLower string `json:"updated_at"`
+		} `json:"levels"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/inventory/levels", q, nil, &payload); err != nil {
+		return nil, err
+	}
+	out := make(map[int64]inventoryLevel, len(payload.Levels))
+	for _, lv := range payload.Levels {
+		id := lv.VariantID
+		if id == 0 {
+			id = lv.VariantIDLower
+		}
+		qty := lv.Available
+		if lv.VariantID == 0 && lv.VariantIDLower != 0 {
+			qty = lv.AvailableLower
+		}
+		if id == 0 {
+			continue
+		}
+		row := inventoryLevel{VariantID: id, Available: qty}
+		raw := lv.UpdatedAt
+		if raw == "" {
+			raw = lv.UpdatedAtLower
+		}
+		if t, ok := parseShopifyTime(raw); ok {
+			row.UpdatedAt = t
+			row.KnownAt = true
+		}
+		out[id] = row
 	}
 	return out, nil
 }
