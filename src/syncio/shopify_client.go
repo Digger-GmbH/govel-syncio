@@ -572,6 +572,24 @@ func boolPtr(primary, fallback *bool, def bool) bool {
 	return def
 }
 
+// ListProductsByTitle reads one live Shopify page for a title. The cached
+// catalog does not contain every ffhead "Bestand {article}" product.
+func (c *ShopifyClient) ListProductsByTitle(ctx context.Context, govelShopID, title string) ([]ShopifyProduct, error) {
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	q.Set("limit", "10")
+	q.Set("status", "any")
+	q.Set("live", "1")
+	q.Set("title", title)
+	var payload struct {
+		Products []ShopifyProduct `json:"products"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/products", q, nil, &payload); err != nil {
+		return nil, err
+	}
+	return payload.Products, nil
+}
+
 func (c *ShopifyClient) ListProducts(ctx context.Context, govelShopID string, limit int) ([]ShopifyProduct, error) {
 	products, _, err := c.listProductsPage(ctx, govelShopID, limit, "")
 	return products, err
