@@ -792,11 +792,11 @@ func addressJSON(a *ShopifyAddress) map[string]any {
 
 // ListOrders calls GET /api/orders.
 func (c *ShopifyClient) ListOrders(ctx context.Context, govelShopID, status, financialStatus string, limit int) ([]ShopifyOrder, error) {
-	orders, _, err := c.listOrdersPage(ctx, govelShopID, status, financialStatus, limit, "")
+	orders, _, err := c.listOrdersPage(ctx, govelShopID, status, financialStatus, limit, "", false)
 	return orders, err
 }
 
-func (c *ShopifyClient) listOrdersPage(ctx context.Context, govelShopID, status, financialStatus string, limit int, pageInfo string) ([]ShopifyOrder, string, error) {
+func (c *ShopifyClient) listOrdersPage(ctx context.Context, govelShopID, status, financialStatus string, limit int, pageInfo string, live bool) ([]ShopifyOrder, string, error) {
 	if limit <= 0 {
 		limit = 250
 	}
@@ -812,6 +812,9 @@ func (c *ShopifyClient) listOrdersPage(ctx context.Context, govelShopID, status,
 	if pageInfo != "" {
 		q.Set("page_info", pageInfo)
 	}
+	if live {
+		q.Set("live", "1")
+	}
 	var payload struct {
 		Orders       []ShopifyOrder `json:"orders"`
 		NextPageInfo string         `json:"next_page_info"`
@@ -824,10 +827,19 @@ func (c *ShopifyClient) listOrdersPage(ctx context.Context, govelShopID, status,
 
 // ListAllOrders pages past the old 50-order cap. Hitting the page cap is an error.
 func (c *ShopifyClient) ListAllOrders(ctx context.Context, govelShopID, status, financialStatus string) ([]ShopifyOrder, error) {
+	return c.listAllOrders(ctx, govelShopID, status, financialStatus, false)
+}
+
+// ListAllOrdersLive is ListAllOrders against Shopify, not the connector cache.
+func (c *ShopifyClient) ListAllOrdersLive(ctx context.Context, govelShopID, status, financialStatus string) ([]ShopifyOrder, error) {
+	return c.listAllOrders(ctx, govelShopID, status, financialStatus, true)
+}
+
+func (c *ShopifyClient) listAllOrders(ctx context.Context, govelShopID, status, financialStatus string, live bool) ([]ShopifyOrder, error) {
 	var all []ShopifyOrder
 	page := ""
 	for i := 0; i < maxListPages; i++ {
-		batch, next, err := c.listOrdersPage(ctx, govelShopID, status, financialStatus, 250, page)
+		batch, next, err := c.listOrdersPage(ctx, govelShopID, status, financialStatus, 250, page, live)
 		if err != nil {
 			if page != "" {
 				return all, fmt.Errorf("list orders page %s: %w", page, err)
@@ -848,7 +860,7 @@ func (c *ShopifyClient) ListAllOrders(ctx context.Context, govelShopID, status, 
 func (c *ShopifyClient) FindOrderByNoteAttribute(ctx context.Context, govelShopID, name, value string) (*ShopifyOrder, error) {
 	page := ""
 	for i := 0; i < maxListPages; i++ {
-		orders, next, err := c.listOrdersPage(ctx, govelShopID, "any", "", 250, page)
+		orders, next, err := c.listOrdersPage(ctx, govelShopID, "any", "", 250, page, false)
 		if err != nil {
 			return nil, err
 		}

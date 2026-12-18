@@ -2,8 +2,8 @@
  * Syncio Space dashboard — connections overview, mapping counts, run-sync actions.
  * Mounted by syncio-dashboard-entry.js (IIFE) for Govel DashboardRenderer.
  */
-import { createApi, el, formatTs } from "./api.js?v=0.3.21";
-import { mount as mountProductList } from "./products.js?v=0.3.21";
+import { createApi, el, formatTs } from "./api.js?v=0.3.22";
+import { mount as mountProductList } from "./products.js?v=0.3.22";
 
 const DEFAULT_API_BASE = "/plugins/govelSyncio";
 

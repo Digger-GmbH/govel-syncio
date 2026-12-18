@@ -246,8 +246,8 @@ Set <code>DATABASE_URL</code> or <code>PG_DATABASE_URL</code> on the govelSyncio
 </head><body>
 ` + banner + `<div id="app"></div>
 <script type="module">
-const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.21";
-const LOCAL = "/assets/admin/connections.js?v=0.3.21";
+const PUBLIC = "/public/plugins/govelSyncio/assets/admin/connections.js?v=0.3.22";
+const LOCAL = "/assets/admin/connections.js?v=0.3.22";
 const opts = { apiBase: "/plugins/govelSyncio" };
 async function boot() {
   try {

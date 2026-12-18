@@ -15,7 +15,8 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 	var createdVendor string
 	var createdTags string
 	var setVariant string
-	var forwardedSKU string
+	var forwardedSKUs []string
+	var destOrderQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/shops/dest/capabilities" || r.URL.Path == "/api/shops/src/capabilities":
@@ -72,6 +73,9 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
 				return
 			}
+			if r.URL.Query().Get("govel_shop_id") == "dest" && r.URL.Query().Get("status") == "open" {
+				destOrderQuery = r.URL.RawQuery
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"orders": []ShopifyOrder{{
 					ID: 1001, Name: "#1001", FinancialStatus: "paid",
@@ -88,15 +92,17 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 				} `json:"line_items"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if len(body.LineItems) == 1 {
-				forwardedSKU = body.LineItems[0].SKU
-			} else {
-				forwardedSKU = "many"
+			forwardedSKUs = nil
+			for _, li := range body.LineItems {
+				forwardedSKUs = append(forwardedSKUs, li.SKU)
 			}
 			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#S5001"})
 		case r.URL.Path == "/api/inventory/levels":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"levels": []map[string]any{{"VariantID": 11, "Available": 4}},
+				"levels": []map[string]any{
+					{"VariantID": 11, "Available": 4},
+					{"VariantID": 12, "Available": 9},
+				},
 			})
 		default:
 			http.NotFound(w, r)
@@ -160,11 +166,20 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 		t.Fatalf("inventory variant=%s applied=%d deltas=%+v", setVariant, inv.Applied, inv.Deltas)
 	}
 
+	if _, err := store.UpsertMapping(ProductMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest", MatchKey: "KEEP", MatchKind: "sku",
+		SourceVariantID: "12", DestVariantID: "23",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	orders, err := engine.ForwardOrders(context.Background(), conn.ID, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if forwardedSKU != "OWN" || orders.Applied != 1 {
-		t.Fatalf("forwarded=%q applied=%d actions=%+v", forwardedSKU, orders.Applied, orders.Actions)
+	if !strings.Contains(destOrderQuery, "live=1") || !strings.Contains(destOrderQuery, "status=open") || !strings.Contains(destOrderQuery, "financial_status=paid") {
+		t.Fatalf("dest forward list %q", destOrderQuery)
+	}
+	if len(forwardedSKUs) != 2 || forwardedSKUs[0] != "OWN" || forwardedSKUs[1] != "KEEP" || orders.Applied != 1 {
+		t.Fatalf("forwarded=%v applied=%d actions=%+v", forwardedSKUs, orders.Applied, orders.Actions)
 	}
 }

@@ -79,6 +79,100 @@ func TestForwardOrdersCreatesSourceOrder(t *testing.T) {
 	}
 }
 
+func TestForwardOrdersIgnoresVendorListAndReadsLive(t *testing.T) {
+	var createdSKU string
+	var destQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{
+					"use_case_id": "orders.write", "satisfied": true,
+				}},
+			})
+		case r.URL.Path == "/api/products" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"products": []ShopifyProduct{{
+					ID: 3, Vendor: "Frei.Wild",
+					Variants: []ShopifyVariant{{ID: 22, SKU: "SKU1"}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("financial_status") == "partially_paid" {
+				t.Errorf("forward listed partially_paid orders")
+			}
+			if r.URL.Query().Get("govel_shop_id") == "dest" && r.URL.Query().Get("status") == "open" {
+				destQuery = r.URL.RawQuery
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 72878, Name: "#FW72878", FinancialStatus: "paid",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1, SKU: "SKU1", Title: "Album"}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			var body struct {
+				LineItems []struct {
+					SKU string `json:"sku"`
+				} `json:"line_items"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.LineItems) == 1 {
+				createdSKU = body.LineItems[0].SKU
+			}
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#10670"})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 3}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "frei", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
+		VendorShops: []VendorShop{
+			{Vendor: "Frei.Wild Schallplatten GmbH", ShopID: "dest"},
+			{Vendor: "Frei.Wild Supporters Club e.V.", ShopID: "dest"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertMapping(ProductMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest", MatchKey: "SKU1", MatchKind: "sku",
+		SourceVariantID: "11", DestVariantID: "22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(destQuery, "live=1") || !strings.Contains(destQuery, "financial_status=paid") {
+		t.Fatalf("dest list %q", destQuery)
+	}
+	if res.Applied != 1 || createdSKU != "SKU1" {
+		t.Fatalf("res=%+v sku=%q", res, createdSKU)
+	}
+	for _, act := range res.Actions {
+		if strings.Contains(act.Reason, "vendor not assigned") {
+			t.Fatalf("vendor gate dropped the order: %+v", act)
+		}
+	}
+}
+
 func TestForwardSkipsPartiallyPaid(t *testing.T) {
 	if !isPaidFinancial("paid") || !isPaidFinancial(" PAID ") {
 		t.Fatal("paid")
