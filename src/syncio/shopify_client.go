@@ -1050,8 +1050,8 @@ func createOrderAmount(items []CreateOrderLineItem) (string, error) {
 	total := new(big.Rat)
 	for _, item := range items {
 		rawPrice := strings.TrimSpace(item.Price)
-		if rawPrice == "" {
-			continue
+if rawPrice == "" {
+			return "", fmt.Errorf("invalid line item price %q", item.Price)
 		}
 		price, ok := new(big.Rat).SetString(rawPrice)
 		if !ok {
