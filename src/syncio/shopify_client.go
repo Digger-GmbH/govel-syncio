@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -1045,6 +1046,23 @@ func (v ShopifyVariant) updatedAt() (time.Time, bool) {
 	return parseShopifyTime(v.UpdatedAtLower)
 }
 
+func createOrderAmount(items []CreateOrderLineItem) (string, error) {
+	total := new(big.Rat)
+	for _, item := range items {
+		rawPrice := strings.TrimSpace(item.Price)
+		if rawPrice == "" {
+			continue
+		}
+		price, ok := new(big.Rat).SetString(rawPrice)
+		if !ok {
+			return "", fmt.Errorf("invalid line item price %q", item.Price)
+		}
+		quantity := new(big.Rat).SetInt64(int64(item.Quantity))
+		total.Add(total, new(big.Rat).Mul(price, quantity))
+	}
+	return total.FloatString(2), nil
+}
+
 // CreateOrder calls POST /api/orders (orders.write) — typically on the source/fulfillment shop.
 func (c *ShopifyClient) CreateOrder(ctx context.Context, govelShopID string, in CreateOrderInput) (*ShopifyOrder, error) {
 	body := map[string]any{
@@ -1062,6 +1080,18 @@ func (c *ShopifyClient) CreateOrder(ctx context.Context, govelShopID string, in 
 	}
 	if in.InventoryBehaviour == "" {
 		body["inventory_behaviour"] = "decrement_ignoring_policy"
+	}
+	if strings.EqualFold(strings.TrimSpace(in.FinancialStatus), "paid") || strings.TrimSpace(in.FinancialStatus) == "" {
+		amount, err := createOrderAmount(in.LineItems)
+		if err != nil {
+			return nil, err
+		}
+		body["transactions"] = []map[string]string{{
+			"kind":    "sale",
+			"status":  "success",
+			"gateway": "manual",
+			"amount":  amount,
+		}}
 	}
 	items := make([]map[string]any, 0, len(in.LineItems))
 	for _, li := range in.LineItems {
