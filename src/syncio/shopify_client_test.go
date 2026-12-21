@@ -128,6 +128,42 @@ func TestSetInventoryQuantityPostsBody(t *testing.T) {
 	}
 }
 
+func TestCreateOrderIncludesManualTransactionForPaidOrders(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/orders" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"ID":42}`))
+	}))
+	defer srv.Close()
+
+	c := NewShopifyClient(srv.URL)
+	_, err := c.CreateOrder(context.Background(), "shop-1", CreateOrderInput{
+		FinancialStatus: "paid",
+		LineItems: []CreateOrderLineItem{
+			{Price: "19.95", Quantity: 2},
+			{Price: "7.99", Quantity: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transactions, ok := gotBody["transactions"].([]any)
+	if !ok || len(transactions) != 1 {
+		t.Fatalf("transactions=%v", gotBody["transactions"])
+	}
+	transaction, ok := transactions[0].(map[string]any)
+	if !ok || transaction["kind"] != "sale" || transaction["status"] != "success" ||
+		transaction["gateway"] != "manual" || transaction["amount"] != "47.89" {
+		t.Fatalf("transaction=%v", transactions[0])
+	}
+}
+
 func TestUpdateAndCreateProduct(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
