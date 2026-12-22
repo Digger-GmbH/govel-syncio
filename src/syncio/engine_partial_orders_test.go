@@ -17,6 +17,7 @@ func TestPartialOrderTransfersOnlyTheShortfall(t *testing.T) {
 	}}
 	var posts []map[string]any
 	var fulfills []map[string]any
+	var destTags []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/shops" && r.Method == http.MethodGet:
@@ -86,6 +87,12 @@ func TestPartialOrderTransfersOnlyTheShortfall(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 77, "order_id": 900})
+		case strings.HasSuffix(r.URL.Path, "/tags") && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			body["path"] = r.URL.Path
+			destTags = append(destTags, body)
+			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
 		}
@@ -118,6 +125,13 @@ func TestPartialOrderTransfersOnlyTheShortfall(t *testing.T) {
 	}
 	if got["SKU-A"] != 1 || got["SKU-B"] != 1 {
 		t.Fatalf("shortfall quantities %#v", got)
+	}
+	if len(destTags) != 1 || destTags[0]["path"] != "/api/orders/1/tags" || destTags[0]["govel_shop_id"] != "dest" {
+		t.Fatalf("dest tags %#v", destTags)
+	}
+	partialTags, _ := destTags[0]["tags"].([]any)
+	if len(partialTags) != 1 || partialTags[0] != "#P" {
+		t.Fatalf("partial dest tag %#v", destTags[0]["tags"])
 	}
 	tags := str(posts[0]["tags"])
 	for _, want := range []string{"#FW1", "frei-wild-shop-c1u3nst0.myshopify.com", "syncio", "forwarded", "partial"} {

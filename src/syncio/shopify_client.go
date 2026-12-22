@@ -1146,6 +1146,17 @@ func (c *ShopifyClient) MarkOrderInProgress(ctx context.Context, govelShopID str
 	return c.doJSON(ctx, http.MethodPost, path, nil, body, nil)
 }
 
+// AddOrderTags asks govel-shopify to add tags to an existing order.
+// Tags already on the order stay in place.
+func (c *ShopifyClient) AddOrderTags(ctx context.Context, govelShopID string, orderID int64, tags []string) error {
+	body := map[string]any{
+		"govel_shop_id": govelShopID,
+		"tags":          tags,
+	}
+	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/tags"
+	return c.doJSON(ctx, http.MethodPost, path, nil, body, nil)
+}
+
 // FulfillLine is one variant quantity to fulfill on an existing order.
 type FulfillLine struct {
 	VariantID int64 `json:"variant_id"`
