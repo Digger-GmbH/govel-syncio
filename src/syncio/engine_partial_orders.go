@@ -45,11 +45,12 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 	if e == nil || e.Shopify == nil || res == nil || !freiWildFfheadPath(hosts, conn.SourceShopID, destID) {
 		return nil
 	}
-	orders, err := e.Shopify.ListAllOrders(ctx, destID, "any", "paid")
+	orders, err := e.Shopify.ListAllOrdersLive(ctx, destID, "open", "paid")
 	if err != nil {
 		return fmt.Errorf("list dest orders for partial sync %s: %w", destID, err)
 	}
 	variantMap := destVariantToSource(e.Store.ListMappings(conn.ID, destID))
+	articleCache := map[string]bestandLookup{}
 	seen := map[int64]struct{}{}
 	for _, dest := range orders {
 		if dest.ID == 0 {
@@ -59,7 +60,7 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 			continue
 		}
 		seen[dest.ID] = struct{}{}
-		if !isPaidFinancial(dest.FinancialStatus) || orderCancelled(dest) {
+		if !isPaidFinancial(dest.FinancialStatus) || orderCancelled(dest) || destOrderFulfilled(dest) {
 			continue
 		}
 		destOrderID := strconv.FormatInt(dest.ID, 10)
@@ -93,7 +94,20 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 				Reason:            "fulfillment on original ffhead order " + strconv.FormatInt(original.ID, 10) + " failed: " + err.Error(),
 			})
 		}
-		missing := missingOrderLines(dest, original, sourceOrders, recorded, variantMap)
+		destSource, lookupErr := e.destLineSourceVariants(ctx, conn.SourceShopID, dest, variantMap, articleCache)
+		if lookupErr != nil {
+			res.Blocked++
+			res.Actions = append(res.Actions, OrderForwardAction{
+				DestinationShopID: destID,
+				DestOrderID:       destOrderID,
+				DestOrderName:     dest.Name,
+				SourceOrderID:     strconv.FormatInt(original.ID, 10),
+				Action:            "blocked",
+				Reason:            "partial sync: lookup ffhead article: " + lookupErr.Error(),
+			})
+			continue
+		}
+		missing := missingOrderLines(dest, original, sourceOrders, recorded, destSource)
 		if len(missing) == 0 {
 			continue
 		}
@@ -114,7 +128,7 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 			})
 			continue
 		}
-		e.transferMissingLines(ctx, conn, destID, dest, original, missing, levels, dryRun, &existing, &recorded, res)
+		e.transferMissingLines(ctx, conn, destID, hosts[destID], dest, original, missing, levels, dryRun, &existing, &recorded, res)
 	}
 	return nil
 }
@@ -128,7 +142,7 @@ type missingLine struct {
 	Qty         int32
 }
 
-func (e *Engine) transferMissingLines(ctx context.Context, conn Connection, destID string, dest, original ShopifyOrder, missing []missingLine, levels map[int64]inventoryLevel, dryRun bool, existing *OrderMapping, recorded *[]partialFulfillment, res *OrderForwardResult) {
+func (e *Engine) transferMissingLines(ctx context.Context, conn Connection, destID, shopHost string, dest, original ShopifyOrder, missing []missingLine, levels map[int64]inventoryLevel, dryRun bool, existing *OrderMapping, recorded *[]partialFulfillment, res *OrderForwardResult) {
 	destOrderID := strconv.FormatInt(dest.ID, 10)
 	originalID := strconv.FormatInt(original.ID, 10)
 	var ready []missingLine
@@ -201,11 +215,12 @@ func (e *Engine) transferMissingLines(ctx context.Context, conn Connection, dest
 	note := fmt.Sprintf("Syncio partial forward of %s from dest order %s (%s). Fulfillment of these items is written on original ffhead order %s (%s).",
 		strings.Join(labels, ", "), dest.Name, destOrderID, original.Name, originalID)
 	created, err := e.Shopify.CreateOrder(ctx, conn.SourceShopID, CreateOrderInput{
-		Email: dest.Email, FinancialStatus: "paid", Note: note, Tags: "syncio,partial",
+		Email: dest.Email, FinancialStatus: "paid", Note: note,
 		InventoryBehaviour: "decrement_ignoring_policy",
 		LineItems:          items,
 		ShippingAddress:    dest.ShippingAddress,
 		BillingAddress:     dest.BillingAddress,
+		Tags:               partialSourceTags(dest.Tags, dest.Name, shopHost),
 		NoteAttributes: []NoteAttribute{
 			{Name: "syncio_dest_order_id", Value: destOrderID},
 			{Name: "syncio_dest_order_name", Value: dest.Name},
@@ -367,7 +382,7 @@ func originalFfheadOrder(sourceOrders []ShopifyOrder, mapping OrderMapping, dest
 	return ShopifyOrder{}, false
 }
 
-func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment, variantMap map[string]string) []missingLine {
+func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment, destSource map[int64]int64) []missingLine {
 	have := coveredLineQty(original, sourceOrders, recorded)
 	type acc struct {
 		line missingLine
@@ -375,19 +390,27 @@ func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder,
 	want := map[string]*acc{}
 	var order []string
 	for _, li := range dest.LineItems {
-		key, label := lineSyncKey(li)
+		qty := lineQty(li)
+		if qty <= 0 {
+			continue
+		}
+		src := destSource[li.VariantID]
+		key, label := coverKey(src, li)
 		if key == "" {
 			continue
 		}
 		cur := want[key]
 		if cur == nil {
 			order = append(order, key)
-			cur = &acc{line: missingLine{SKU: strings.TrimSpace(li.SKU), Title: firstNonEmpty(li.Title, label), Price: li.Price}}
+			cur = &acc{line: missingLine{SKU: strings.TrimSpace(li.SKU), Title: firstNonEmpty(li.Title, label), Price: li.Price, SourceVar: src}}
 			want[key] = cur
 		}
-		cur.line.Qty += lineQty(li)
+		cur.line.Qty += qty
 		if cur.line.DestVariant == 0 {
 			cur.line.DestVariant = li.VariantID
+		}
+		if cur.line.SourceVar == 0 {
+			cur.line.SourceVar = src
 		}
 		if cur.line.Title == "" {
 			cur.line.Title = li.Title
@@ -404,14 +427,6 @@ func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder,
 			continue
 		}
 		cur.line.Qty = short
-		if cur.line.DestVariant != 0 {
-			if src, ok := variantMap[strconv.FormatInt(cur.line.DestVariant, 10)]; ok {
-				id, err := strconv.ParseInt(src, 10, 64)
-				if err == nil {
-					cur.line.SourceVar = id
-				}
-			}
-		}
 		missing = append(missing, cur.line)
 	}
 	return missing
@@ -421,11 +436,15 @@ func coveredLineQty(original ShopifyOrder, sourceOrders []ShopifyOrder, recorded
 	have := map[string]int32{}
 	add := func(lines []ShopifyLineItem) {
 		for _, li := range lines {
-			key, _ := lineSyncKey(li)
+			qty := lineQty(li)
+			if qty <= 0 {
+				continue
+			}
+			key, _ := coverKey(li.VariantID, li)
 			if key == "" {
 				continue
 			}
-			have[key] += lineQty(li)
+			have[key] += qty
 		}
 	}
 	add(original.LineItems)
@@ -457,13 +476,62 @@ func coveredLineQty(original ShopifyOrder, sourceOrders []ShopifyOrder, recorded
 				continue
 			}
 		}
-		key, _ := lineSyncKey(ShopifyLineItem{SKU: rec.SKU, Title: rec.Title})
+		key, _ := coverKey(rec.SourceVariantID, ShopifyLineItem{SKU: rec.SKU, Title: rec.Title, VariantID: rec.SourceVariantID})
 		if key == "" {
 			continue
 		}
 		have[key] += rec.Quantity
 	}
 	return have
+}
+
+func (e *Engine) destLineSourceVariants(ctx context.Context, sourceShopID string, dest ShopifyOrder, variantMap map[string]string, articleCache map[string]bestandLookup) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	for _, li := range dest.LineItems {
+		if li.VariantID == 0 {
+			continue
+		}
+		if _, seen := out[li.VariantID]; seen {
+			continue
+		}
+		srcID, mapped := mappedSourceVariant(variantMap, li.VariantID)
+		if !mapped {
+			var err error
+			srcID, mapped, err = e.bestandSourceVariant(ctx, sourceShopID, li.SKU, articleCache)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if mapped && srcID != 0 {
+			out[li.VariantID] = srcID
+		}
+	}
+	return out, nil
+}
+
+func coverKey(sourceVar int64, li ShopifyLineItem) (key, label string) {
+	if sourceVar != 0 {
+		id := strconv.FormatInt(sourceVar, 10)
+		return "srcvar:" + id, "variant " + id
+	}
+	return lineSyncKey(li)
+}
+
+func destOrderFulfilled(o ShopifyOrder) bool {
+	return strings.EqualFold(strings.TrimSpace(o.FulfillmentStatus), "fulfilled")
+}
+
+func partialSourceTags(destTags, orderName, shopHost string) string {
+	tags := forwardSourceTags(destTags, orderName, shopHost)
+	for _, tag := range splitOrderTags(tags) {
+		if tag == "partial" {
+			return tags
+		}
+	}
+	if tags == "" {
+		return "partial"
+	}
+	return tags + ",partial"
 }
 
 func lineSyncKey(li ShopifyLineItem) (key, label string) {
@@ -483,6 +551,12 @@ func lineSyncKey(li ShopifyLineItem) (key, label string) {
 }
 
 func lineQty(li ShopifyLineItem) int32 {
+	if li.CurrentQuantity != nil {
+		if *li.CurrentQuantity <= 0 {
+			return 0
+		}
+		return *li.CurrentQuantity
+	}
 	if li.Quantity <= 0 {
 		return 1
 	}

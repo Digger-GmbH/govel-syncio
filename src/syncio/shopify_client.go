@@ -267,13 +267,14 @@ type ShopifyAddress struct {
 }
 
 type ShopifyLineItem struct {
-	ID        int64  `json:"ID"`
-	Title     string `json:"Title"`
-	SKU       string `json:"SKU"`
-	Quantity  int32  `json:"Quantity"`
-	Price     string `json:"Price"`
-	ProductID int64  `json:"ProductID"`
-	VariantID int64  `json:"VariantID"`
+	ID              int64  `json:"ID"`
+	Title           string `json:"Title"`
+	SKU             string `json:"SKU"`
+	Quantity        int32  `json:"Quantity"`
+	CurrentQuantity *int32 `json:"CurrentQuantity"`
+	Price           string `json:"Price"`
+	ProductID       int64  `json:"ProductID"`
+	VariantID       int64  `json:"VariantID"`
 }
 
 type ShopifyOrder struct {
@@ -1050,7 +1051,7 @@ func createOrderAmount(items []CreateOrderLineItem) (string, error) {
 	total := new(big.Rat)
 	for _, item := range items {
 		rawPrice := strings.TrimSpace(item.Price)
-if rawPrice == "" {
+		if rawPrice == "" {
 			return "", fmt.Errorf("invalid line item price %q", item.Price)
 		}
 		price, ok := new(big.Rat).SetString(rawPrice)
