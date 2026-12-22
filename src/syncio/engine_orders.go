@@ -507,6 +507,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 			action.SourceOrderID = srcID
 			action.SourceOrderName = created.Name
 			inProgress := e.markDestInProgress(ctx, destID, o.ID, &action)
+			e.tagDestWithSourceNumber(ctx, destID, o.ID, created.Name, &action)
 			if _, err := e.Store.UpsertOrderMapping(OrderMapping{
 				ConnectionID: conn.ID, DestinationShopID: destID,
 				DestOrderID: destOrderID, DestOrderName: o.Name,
@@ -532,6 +533,23 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 func existingInProgress(m OrderMapping) OrderMapping {
 	m.DestInProgress = true
 	return m
+}
+
+// tagDestWithSourceNumber writes the ffhead order number onto the destination order.
+// A failure is recorded and does not drop the forward. Existing destination tags stay.
+func (e *Engine) tagDestWithSourceNumber(ctx context.Context, destShopID string, destOrderID int64, sourceOrderName string, action *OrderForwardAction) {
+	name := strings.TrimSpace(sourceOrderName)
+	if e == nil || e.Shopify == nil || destOrderID == 0 || name == "" || action == nil {
+		return
+	}
+	if err := e.Shopify.AddOrderTags(ctx, destShopID, destOrderID, []string{name}); err != nil {
+		note := "destination order was not tagged with " + name + ": " + err.Error()
+		if action.Reason != "" {
+			action.Reason += "; " + note
+		} else {
+			action.Reason = note
+		}
+	}
 }
 
 // markDestInProgress sets the destination order to in progress after the source order exists.

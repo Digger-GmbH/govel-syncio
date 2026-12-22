@@ -258,6 +258,7 @@ func (e *Engine) transferMissingLines(ctx context.Context, conn Connection, dest
 	createdID := strconv.FormatInt(created.ID, 10)
 	action.SourceOrderID = createdID
 	action.SourceOrderName = created.Name
+	e.tagDestWithSourceNumber(ctx, destID, dest.ID, created.Name, &action)
 	if err := e.Shopify.FulfillOrderLines(ctx, conn.SourceShopID, original.ID, fulfill); err != nil {
 		action.Action = "blocked"
 		action.Reason = "created partial order " + createdID + " but fulfillment on original ffhead order " + originalID + " failed: " + err.Error()

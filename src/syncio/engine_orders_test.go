@@ -673,3 +673,140 @@ func TestForwardLoadsVariantStockPastLocationPage(t *testing.T) {
 		t.Fatalf("variant lookup %s", variantQuery)
 	}
 }
+
+func TestForwardTagsDestinationOrderWithFfheadNumber(t *testing.T) {
+	var tagBody map[string]any
+	var tagPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" || r.URL.Query().Get("financial_status") == "partially_paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 73092, Name: "#FW73092", Email: "a@b.c", FinancialStatus: "paid",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1, SKU: "SKU1", Title: "Tee", Price: "10.00"}},
+				}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#11444"})
+		case strings.HasSuffix(r.URL.Path, "/in-progress"):
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/tags") && r.Method == http.MethodPost:
+			tagPath = r.URL.Path
+			_ = json.NewDecoder(r.Body).Decode(&tagBody)
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 11, "Available": 5}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertMapping(ProductMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest", MatchKey: "SKU1", MatchKind: "sku",
+		SourceVariantID: "11", DestVariantID: "22",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Applied != 1 {
+		t.Fatalf("res=%+v", res)
+	}
+	if tagPath != "/api/orders/73092/tags" {
+		t.Fatalf("tag path %q", tagPath)
+	}
+	if tagBody["govel_shop_id"] != "dest" {
+		t.Fatalf("tag shop %#v", tagBody)
+	}
+	tags, _ := tagBody["tags"].([]any)
+	if len(tags) != 1 || tags[0] != "#11444" {
+		t.Fatalf("dest tags %#v", tagBody["tags"])
+	}
+}
+
+func TestSkipAlreadyForwardedDoesNotRetagDestination(t *testing.T) {
+	var tagPosts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" || r.URL.Query().Get("financial_status") == "partially_paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"orders": []ShopifyOrder{{
+					ID: 73092, Name: "#FW73092", FinancialStatus: "paid",
+					LineItems: []ShopifyLineItem{{VariantID: 22, Quantity: 1, SKU: "SKU1", Price: "10.00"}},
+				}},
+			})
+		case strings.HasSuffix(r.URL.Path, "/in-progress"):
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/tags"):
+			tagPosts++
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertOrderMapping(OrderMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest",
+		DestOrderID: "73092", DestOrderName: "#FW73092",
+		SourceOrderID: "5001", SourceOrderName: "#11444",
+		DestInProgress: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Skipped != 1 || tagPosts != 0 {
+		t.Fatalf("res=%+v tagPosts=%d", res, tagPosts)
+	}
+}
