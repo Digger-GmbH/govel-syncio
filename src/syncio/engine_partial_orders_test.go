@@ -119,6 +119,12 @@ func TestPartialOrderTransfersOnlyTheShortfall(t *testing.T) {
 	if got["SKU-A"] != 1 || got["SKU-B"] != 1 {
 		t.Fatalf("shortfall quantities %#v", got)
 	}
+	tags := str(posts[0]["tags"])
+	for _, want := range []string{"#FW1", "frei-wild-shop-c1u3nst0.myshopify.com", "syncio", "forwarded", "partial"} {
+		if !strings.Contains(tags, want) {
+			t.Fatalf("partial tags %q missing %s", tags, want)
+		}
+	}
 	notes, _ := posts[0]["note_attributes"].([]any)
 	foundOriginal := false
 	for _, item := range notes {
@@ -308,6 +314,219 @@ func partialShopServer(t *testing.T, posts *int, source []ShopifyOrder) *httptes
 			http.NotFound(w, r)
 		}
 	}))
+}
+
+func TestPartialIgnoresRemovedLineAndMatchesMappedVariant(t *testing.T) {
+	zero := int32(0)
+	one := int32(1)
+	sourceOrders := []ShopifyOrder{{
+		ID: 900, Name: "#S900", Tags: "#FW1,syncio,forwarded",
+		LineItems: []ShopifyLineItem{{SKU: "31194-9999-1185-ONESIZE", Quantity: 1, VariantID: 10, Title: "Calendar"}},
+	}}
+	var posts []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/shops" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"shops": []ShopifyShop{
+				{ID: "src", ShopDomain: "ffhead.myshopify.com"},
+				{ID: "dest", ShopDomain: "frei-wild-shop-c1u3nst0.myshopify.com"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{"levels": []map[string]any{
+				{"VariantID": 10, "Available": 4},
+			}})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": sourceOrders})
+				return
+			}
+			if shop == "dest" && r.URL.Query().Get("financial_status") == "paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{{
+					ID: 1, Name: "#FW1", Email: "a@b.c", FinancialStatus: "paid", FulfillmentStatus: "unfulfilled",
+					Tags: "STOQ-preorder",
+					LineItems: []ShopifyLineItem{
+						{SKU: "31194-9999-1185-M", Quantity: 1, CurrentQuantity: &zero, VariantID: 21, Title: "Calendar", Price: "10.00"},
+						{SKU: "31194-9999-1185-ONESIZE", Quantity: 1, CurrentQuantity: &one, VariantID: 21, Title: "Calendar", Price: "10.00"},
+					},
+				}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			posts = append(posts, body)
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 8001, Name: "#P8001"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store, conn := partialTestStore(t)
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 0 || res.Partial != 0 {
+		t.Fatalf("removed calendar was forwarded again: posts=%d partial=%d actions=%+v", len(posts), res.Partial, res.Actions)
+	}
+}
+
+func TestPartialSkipsFulfilledDestOrder(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/shops":
+			_ = json.NewEncoder(w).Encode(map[string]any{"shops": []ShopifyShop{
+				{ID: "src", ShopDomain: "ffhead.myshopify.com"},
+				{ID: "dest", ShopDomain: "frei-wild-shop-c1u3nst0.myshopify.com"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{"levels": []map[string]any{
+				{"VariantID": 10, "Available": 4},
+				{"VariantID": 11, "Available": 4},
+			}})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{{
+					ID: 900, Name: "#S900", Tags: "#FW1",
+					LineItems: []ShopifyLineItem{{SKU: "SKU-A", Quantity: 1, VariantID: 10}},
+				}}})
+				return
+			}
+			if r.URL.Query().Get("financial_status") == "paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{{
+					ID: 1, Name: "#FW1", FinancialStatus: "paid", FulfillmentStatus: "fulfilled",
+					LineItems: []ShopifyLineItem{
+						{SKU: "SKU-A", Quantity: 1, VariantID: 21},
+						{SKU: "SKU-B", Quantity: 1, VariantID: 22},
+					},
+				}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			posts++
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	store, conn := partialTestStore(t)
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 0 || res.Partial != 0 {
+		t.Fatalf("fulfilled dest order forwarded posts=%d partial=%d", posts, res.Partial)
+	}
+}
+
+func TestPartialDoesNotResendBestandVariantAlreadyOnOriginal(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/shops":
+			_ = json.NewEncoder(w).Encode(map[string]any{"shops": []ShopifyShop{
+				{ID: "src", ShopDomain: "ffhead.myshopify.com"},
+				{ID: "dest", ShopDomain: "frei-wild-shop-c1u3nst0.myshopify.com"},
+			}})
+		case strings.HasSuffix(r.URL.Path, "/capabilities"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"capabilities": []map[string]any{{"use_case_id": "orders.write", "satisfied": true}},
+			})
+		case r.URL.Path == "/api/products" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"products": []ShopifyProduct{{
+					Title: "Bestand 01274 Auto, Eisschutz",
+					Variants: []ShopifyVariant{{
+						ID: 56380731523413, Title: "ONESIZE", SKU: "31302-9999-9000-ONESIZE",
+					}},
+				}},
+			})
+		case r.URL.Path == "/api/inventory/levels":
+			_ = json.NewEncoder(w).Encode(map[string]any{"levels": []map[string]any{
+				{"VariantID": 56380731523413, "Available": 4},
+			}})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodGet:
+			if r.URL.Query().Get("govel_shop_id") == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{{
+					ID: 900, Name: "#S900", Tags: "#FW1",
+					LineItems: []ShopifyLineItem{{
+						SKU: "31302-9999-9000-ONESIZE", Quantity: 1, VariantID: 56380731523413, Title: "Bestand 01274",
+					}},
+				}}})
+				return
+			}
+			if r.URL.Query().Get("financial_status") == "paid" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{{
+					ID: 1, Name: "#FW1", FinancialStatus: "paid", FulfillmentStatus: "unfulfilled",
+					LineItems: []ShopifyLineItem{{
+						SKU: "01274", Quantity: 1, VariantID: 59096892703064, Title: "Frei.Wild - Auto, Eisschutz", Price: "10.00",
+					}},
+				}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"orders": []ShopifyOrder{}})
+		case r.URL.Path == "/api/orders" && r.Method == http.MethodPost:
+			posts++
+			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 1})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	store, err := NewStore(filepath.Join(t.TempDir(), "c.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.Upsert(Connection{
+		Name: "c", SourceShopID: "src", DestinationShopIDs: []string{"dest"},
+		Enabled: true, OrderForwardingEnabled: true,
+		LocationLinks: []LocationLink{{
+			DestinationShopID: "dest", SourceLocationID: "10", DestLocationID: "20",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertOrderMapping(OrderMapping{
+		ConnectionID: conn.ID, DestinationShopID: "dest",
+		DestOrderID: "1", DestOrderName: "#FW1",
+		SourceOrderID: "900", SourceOrderName: "#S900",
+		DestInProgress: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine := &Engine{Store: store, Shopify: NewShopifyClient(srv.URL)}
+	res, err := engine.ForwardOrders(context.Background(), conn.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posts != 0 || res.Partial != 0 {
+		t.Fatalf("Bestand variant already on original was forwarded again posts=%d partial=%d actions=%+v", posts, res.Partial, res.Actions)
+	}
+}
+
+func TestPartialSourceTagsKeepForwardTags(t *testing.T) {
+	got := partialSourceTags("STOQ-preorder", "#FW70610", "frei-wild-shop-c1u3nst0.myshopify.com")
+	want := "STOQ-preorder,#FW70610,frei-wild-shop-c1u3nst0.myshopify.com,syncio,forwarded,partial"
+	if got != want {
+		t.Fatalf("tags %q", got)
+	}
 }
 
 func str(v any) string {
