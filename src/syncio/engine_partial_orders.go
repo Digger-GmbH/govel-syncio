@@ -37,10 +37,12 @@ func noteValue(o ShopifyOrder, name string) string {
 	return ""
 }
 
-// transferPartialOrders sends destination lines that never landed on the
-// original ffhead order. Every missing SKU goes on one new ffhead order.
-// Lines already on the original order are not sent again. After that order
-// exists, those items are fulfilled on the original ffhead order in Shopify.
+// transferPartialOrders sends destination lines that never landed on any
+// ffhead order tagged with that Frei Wild number. Every missing SKU goes on
+// one new ffhead order. A mapped variant already on a later copy still counts
+// as present, including after the original was cancelled or its line quantity
+// is 0. After that order exists, those items are fulfilled on the original
+// ffhead order in Shopify.
 func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, destID string, hosts map[string]string, sourceOrders []ShopifyOrder, levelCache map[string]warehouseLevels, dryRun bool, res *OrderForwardResult) error {
 	if e == nil || e.Shopify == nil || res == nil || !freiWildFfheadPath(hosts, conn.SourceShopID, destID) {
 		return nil
@@ -108,6 +110,22 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 			continue
 		}
 		missing := missingOrderLines(dest, original, sourceOrders, recorded, destSource)
+		if len(missing) > 0 {
+			coverageOrders, coverErr := e.ordersTaggedWithDestNumber(ctx, conn.SourceShopID, dest, sourceOrders)
+			if coverErr != nil {
+				res.Blocked++
+				res.Actions = append(res.Actions, OrderForwardAction{
+					DestinationShopID: destID,
+					DestOrderID:       destOrderID,
+					DestOrderName:     dest.Name,
+					SourceOrderID:     strconv.FormatInt(original.ID, 10),
+					Action:            "blocked",
+					Reason:            "partial sync: lookup ffhead orders tagged " + dest.Name + ": " + coverErr.Error(),
+				})
+				continue
+			}
+			missing = missingOrderLines(dest, original, coverageOrders, recorded, destSource)
+		}
 		if len(missing) == 0 {
 			continue
 		}
@@ -383,7 +401,7 @@ func originalFfheadOrder(sourceOrders []ShopifyOrder, mapping OrderMapping, dest
 }
 
 func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment, destSource map[int64]int64) []missingLine {
-	have := coveredLineQty(original, sourceOrders, recorded)
+	have := coveredLineQty(dest, original, sourceOrders, recorded)
 	type acc struct {
 		line missingLine
 	}
@@ -432,7 +450,7 @@ func missingOrderLines(dest, original ShopifyOrder, sourceOrders []ShopifyOrder,
 	return missing
 }
 
-func coveredLineQty(original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment) map[string]int32 {
+func coveredLineQty(dest, original ShopifyOrder, sourceOrders []ShopifyOrder, recorded []partialFulfillment) map[string]int32 {
 	have := map[string]int32{}
 	add := func(lines []ShopifyLineItem) {
 		for _, li := range lines {
@@ -453,6 +471,7 @@ func coveredLineQty(original ShopifyOrder, sourceOrders []ShopifyOrder, recorded
 		seen[original.ID] = struct{}{}
 	}
 	origID := strconv.FormatInt(original.ID, 10)
+	destKey := orderNumberKey(dest.Name)
 	for _, o := range sourceOrders {
 		if o.ID == 0 {
 			continue
@@ -460,7 +479,9 @@ func coveredLineQty(original ShopifyOrder, sourceOrders []ShopifyOrder, recorded
 		if _, ok := seen[o.ID]; ok {
 			continue
 		}
-		if noteValue(o, partialOriginalNote) != origID {
+		tagged := destKey != "" && orderHasNumberTag(o, destKey)
+		followUp := origID != "" && origID != "0" && noteValue(o, partialOriginalNote) == origID
+		if !tagged && !followUp {
 			continue
 		}
 		seen[o.ID] = struct{}{}
@@ -483,6 +504,42 @@ func coveredLineQty(original ShopifyOrder, sourceOrders []ShopifyOrder, recorded
 		have[key] += rec.Quantity
 	}
 	return have
+}
+
+// ordersTaggedWithDestNumber adds live ffhead orders tagged with the Frei Wild
+// number. The cached source list misses older fulfilled copies, and a later
+// copy still covers the mapped variant after the original line is gone.
+func (e *Engine) ordersTaggedWithDestNumber(ctx context.Context, sourceShopID string, dest ShopifyOrder, sourceOrders []ShopifyOrder) ([]ShopifyOrder, error) {
+	key := orderNumberKey(dest.Name)
+	if e == nil || e.Shopify == nil || key == "" {
+		return sourceOrders, nil
+	}
+	tagged, err := e.Shopify.ListOrdersByTag(ctx, sourceShopID, "#"+key)
+	if err != nil {
+		return nil, err
+	}
+	if len(tagged) == 0 {
+		return sourceOrders, nil
+	}
+	out := make([]ShopifyOrder, 0, len(sourceOrders)+len(tagged))
+	out = append(out, sourceOrders...)
+	seen := map[int64]struct{}{}
+	for _, o := range sourceOrders {
+		if o.ID != 0 {
+			seen[o.ID] = struct{}{}
+		}
+	}
+	for _, o := range tagged {
+		if o.ID == 0 || !orderHasNumberTag(o, key) {
+			continue
+		}
+		if _, ok := seen[o.ID]; ok {
+			continue
+		}
+		seen[o.ID] = struct{}{}
+		out = append(out, o)
+	}
+	return out, nil
 }
 
 func (e *Engine) destLineSourceVariants(ctx context.Context, sourceShopID string, dest ShopifyOrder, variantMap map[string]string, articleCache map[string]bestandLookup) (map[int64]int64, error) {
