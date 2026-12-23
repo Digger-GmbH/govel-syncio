@@ -10,6 +10,8 @@ import (
 // syncPartialCloneFulfillments copies tracking from ffhead clone orders stored
 // on the mapping. The original mapped order keeps its own tracking. Each clone
 // fulfills only its SKUs on the destination order, so older fulfillments stay.
+// When the stored clone was cancelled and a later copy holds the warehouse
+// tracking, that later copy is the source.
 func (e *Engine) syncPartialCloneFulfillments(ctx context.Context, conn Connection, m OrderMapping, destOrderID int64, dryRun bool, res *FulfillmentSyncResult) {
 	partials, err := parsePartialFulfillments(m.PartialFulfillments)
 	if err != nil {
@@ -50,6 +52,7 @@ func (e *Engine) syncPartialCloneFulfillments(ctx context.Context, conn Connecti
 
 	var destFulfillments []ShopifyFulfillment
 	var destOrder *ShopifyOrder
+	laterCache := map[string][]ShopifyOrder{}
 	for _, id := range order {
 		g := groups[id]
 		action := FulfillmentSyncAction{
@@ -65,13 +68,16 @@ func (e *Engine) syncPartialCloneFulfillments(ctx context.Context, conn Connecti
 			res.Actions = append(res.Actions, action)
 			continue
 		}
-		srcFulfillments, err := e.Shopify.ListFulfillments(ctx, conn.SourceShopID, cloneID)
+		srcOrder, srcFulfillments, err := e.cloneSourceForTracking(ctx, conn, m, cloneID, g.name, g.lines, laterCache)
 		if err != nil {
 			action.Action = "blocked"
 			action.Reason = err.Error()
 			res.Blocked++
 			res.Actions = append(res.Actions, action)
 			continue
+		}
+		if srcOrder != nil && srcOrder.ID != 0 {
+			action.SourceOrderID = strconv.FormatInt(srcOrder.ID, 10)
 		}
 		best := fulfillmentWithTracking(srcFulfillments)
 		if best == nil {
@@ -168,6 +174,187 @@ func (e *Engine) syncPartialCloneFulfillments(ctx context.Context, conn Connecti
 		res.Applied++
 		res.Actions = append(res.Actions, action)
 	}
+}
+
+// cloneSourceForTracking returns the ffhead order whose tracking should be
+// copied. A live stored clone with tracking stays the source. A cancelled
+// stored clone is replaced by a later copy tagged for that dest order.
+func (e *Engine) cloneSourceForTracking(ctx context.Context, conn Connection, m OrderMapping, cloneID int64, cloneName string, lines []partialFulfillment, laterCache map[string][]ShopifyOrder) (*ShopifyOrder, []ShopifyFulfillment, error) {
+	stored, err := e.Shopify.GetOrder(ctx, conn.SourceShopID, cloneID)
+	if err != nil {
+		later, laterErr := e.laterCloneForPartial(ctx, conn, m, cloneID, cloneName, lines, laterCache)
+		if laterErr != nil {
+			return nil, nil, laterErr
+		}
+		if later == nil {
+			return nil, nil, err
+		}
+		srcFulfillments, listErr := e.Shopify.ListFulfillments(ctx, conn.SourceShopID, later.ID)
+		if listErr != nil {
+			return later, nil, listErr
+		}
+		return later, srcFulfillments, nil
+	}
+	if stored != nil && strings.TrimSpace(cloneName) == "" {
+		cloneName = stored.Name
+	}
+	useStored := stored != nil && !orderCancelled(*stored)
+	var storedFulfillments []ShopifyFulfillment
+	if useStored {
+		storedFulfillments, err = e.Shopify.ListFulfillments(ctx, conn.SourceShopID, cloneID)
+		if err != nil {
+			return stored, nil, err
+		}
+		if fulfillmentWithTracking(storedFulfillments) != nil {
+			return stored, storedFulfillments, nil
+		}
+	}
+
+	later, err := e.laterCloneForPartial(ctx, conn, m, cloneID, cloneName, lines, laterCache)
+	if err != nil {
+		return stored, nil, err
+	}
+	if later == nil {
+		return stored, storedFulfillments, nil
+	}
+	srcFulfillments, err := e.Shopify.ListFulfillments(ctx, conn.SourceShopID, later.ID)
+	if err != nil {
+		return later, nil, err
+	}
+	return later, srcFulfillments, nil
+}
+
+func (e *Engine) laterCloneForPartial(ctx context.Context, conn Connection, m OrderMapping, storedID int64, storedName string, lines []partialFulfillment, laterCache map[string][]ShopifyOrder) (*ShopifyOrder, error) {
+	origID, _ := strconv.ParseInt(strings.TrimSpace(m.SourceOrderID), 10, 64)
+	cloneNum := orderNumberKey(storedName)
+	wantSKUs := map[string]struct{}{}
+	for _, rec := range lines {
+		sku := strings.ToLower(strings.TrimSpace(rec.SKU))
+		if sku != "" {
+			wantSKUs[sku] = struct{}{}
+		}
+	}
+
+	candidates, err := e.laterCloneCandidates(ctx, conn, m, cloneNum, laterCache)
+	if err != nil {
+		return nil, err
+	}
+	var tagMatch *ShopifyOrder
+	var skuMatch *ShopifyOrder
+	for i := range candidates {
+		o := candidates[i]
+		if o.ID == 0 || o.ID == storedID || (origID != 0 && o.ID == origID) {
+			continue
+		}
+		if orderCancelled(o) {
+			continue
+		}
+		if cloneNum != "" && orderHasExactTag(o, "klon-von-"+cloneNum) {
+			cp := o
+			tagMatch = &cp
+			break
+		}
+		if skuMatch == nil && orderCoversSKUs(o, wantSKUs) {
+			cp := o
+			skuMatch = &cp
+		}
+	}
+	if tagMatch != nil {
+		return tagMatch, nil
+	}
+	return skuMatch, nil
+}
+
+func (e *Engine) laterCloneCandidates(ctx context.Context, conn Connection, m OrderMapping, cloneNum string, laterCache map[string][]ShopifyOrder) ([]ShopifyOrder, error) {
+	var out []ShopifyOrder
+	seen := map[int64]struct{}{}
+	add := func(orders []ShopifyOrder) {
+		for _, o := range orders {
+			if o.ID == 0 {
+				continue
+			}
+			if _, ok := seen[o.ID]; ok {
+				continue
+			}
+			seen[o.ID] = struct{}{}
+			out = append(out, o)
+		}
+	}
+	destKey := orderNumberKey(m.DestOrderName)
+	if destKey == "" && strings.TrimSpace(m.DestOrderID) != "" {
+		if destID, err := strconv.ParseInt(m.DestOrderID, 10, 64); err == nil && destID != 0 {
+			if dest, getErr := e.Shopify.GetOrder(ctx, m.DestinationShopID, destID); getErr == nil && dest != nil {
+				destKey = orderNumberKey(dest.Name)
+			}
+		}
+	}
+	if destKey != "" {
+		orders, err := e.cachedOrdersByTag(ctx, conn.SourceShopID, "#"+destKey, laterCache)
+		if err != nil {
+			return nil, err
+		}
+		add(orders)
+	}
+	if cloneNum != "" {
+		orders, err := e.cachedOrdersByTag(ctx, conn.SourceShopID, "klon-von-"+cloneNum, laterCache)
+		if err != nil {
+			return nil, err
+		}
+		add(orders)
+	}
+	return out, nil
+}
+
+func (e *Engine) cachedOrdersByTag(ctx context.Context, sourceShopID, tag string, cache map[string][]ShopifyOrder) ([]ShopifyOrder, error) {
+	if cache != nil {
+		if orders, ok := cache[tag]; ok {
+			return orders, nil
+		}
+	}
+	orders, err := e.Shopify.ListOrdersByTag(ctx, sourceShopID, tag)
+	if err != nil {
+		return nil, err
+	}
+	if cache != nil {
+		cache[tag] = orders
+	}
+	return orders, nil
+}
+
+func orderHasExactTag(o ShopifyOrder, want string) bool {
+	want = strings.ToLower(strings.TrimSpace(want))
+	if want == "" {
+		return false
+	}
+	for _, tag := range splitOrderTags(o.Tags) {
+		if strings.ToLower(tag) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func orderCoversSKUs(o ShopifyOrder, want map[string]struct{}) bool {
+	if len(want) == 0 {
+		return false
+	}
+	have := map[string]struct{}{}
+	for _, li := range o.LineItems {
+		sku := strings.ToLower(strings.TrimSpace(li.SKU))
+		if sku == "" {
+			continue
+		}
+		if lineQty(li) <= 0 {
+			continue
+		}
+		have[sku] = struct{}{}
+	}
+	for sku := range want {
+		if _, ok := have[sku]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func destHasTracking(list []ShopifyFulfillment, number string) bool {
