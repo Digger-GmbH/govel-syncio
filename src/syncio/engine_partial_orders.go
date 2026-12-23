@@ -259,7 +259,7 @@ func (e *Engine) transferMissingLines(ctx context.Context, conn Connection, dest
 	action.SourceOrderID = createdID
 	action.SourceOrderName = created.Name
 	e.tagDestWithSourceNumber(ctx, destID, dest.ID, created.Name, &action)
-	if err := e.Shopify.FulfillOrderLines(ctx, conn.SourceShopID, original.ID, fulfill); err != nil {
+	if _, err := e.Shopify.FulfillOrderLines(ctx, conn.SourceShopID, original.ID, fulfill); err != nil {
 		action.Action = "blocked"
 		action.Reason = "created partial order " + createdID + " but fulfillment on original ffhead order " + originalID + " failed: " + err.Error()
 		res.Blocked++
@@ -290,7 +290,7 @@ func (e *Engine) retryPartialFulfillment(ctx context.Context, conn Connection, d
 	if len(pending) == 0 || dryRun {
 		return nil
 	}
-	if err := e.Shopify.FulfillOrderLines(ctx, conn.SourceShopID, original.ID, pending); err != nil {
+	if _, err := e.Shopify.FulfillOrderLines(ctx, conn.SourceShopID, original.ID, pending); err != nil {
 		return err
 	}
 	next := append([]partialFulfillment{}, (*recorded)...)
