@@ -601,58 +601,53 @@ func (e *Engine) syncFulfillments(ctx context.Context, connectionID string, dryR
 
 	mappings := e.Store.ListOrderMappings(conn.ID, "")
 	for _, m := range mappings {
-		action := FulfillmentSyncAction{
-			DestinationShopID: m.DestinationShopID,
-			DestOrderID:       m.DestOrderID,
-			SourceOrderID:     m.SourceOrderID,
-		}
-		if m.SourceOrderID == "" || m.DestOrderID == "" {
-			action.Action = "skip"
-			action.Reason = "incomplete mapping"
-			res.Skipped++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		srcOrderID, err := strconv.ParseInt(m.SourceOrderID, 10, 64)
-		if err != nil || srcOrderID == 0 {
-			action.Action = "blocked"
-			action.Reason = "invalid source_order_id"
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		destOrderID, err := strconv.ParseInt(m.DestOrderID, 10, 64)
-		if err != nil || destOrderID == 0 {
-			action.Action = "blocked"
-			action.Reason = "invalid dest_order_id"
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
+		e.syncMappedFulfillment(ctx, conn, m, dryRun, res)
+	}
+	return res, nil
+}
 
-		srcFulfillments, err := e.Shopify.ListFulfillments(ctx, conn.SourceShopID, srcOrderID)
-		if err != nil {
-			action.Action = "blocked"
-			action.Reason = err.Error()
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		var best *ShopifyFulfillment
-		for i := range srcFulfillments {
-			f := &srcFulfillments[i]
-			if strings.TrimSpace(f.TrackingNumber) == "" && strings.TrimSpace(f.TrackingURL) == "" {
-				continue
-			}
-			best = f
-		}
-		if best == nil {
-			action.Action = "skip"
-			action.Reason = "no source tracking yet"
-			res.Skipped++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
+func (e *Engine) syncMappedFulfillment(ctx context.Context, conn Connection, m OrderMapping, dryRun bool, res *FulfillmentSyncResult) {
+	action := FulfillmentSyncAction{
+		DestinationShopID: m.DestinationShopID,
+		DestOrderID:       m.DestOrderID,
+		SourceOrderID:     m.SourceOrderID,
+	}
+	if m.SourceOrderID == "" || m.DestOrderID == "" {
+		action.Action = "skip"
+		action.Reason = "incomplete mapping"
+		res.Skipped++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+	srcOrderID, err := strconv.ParseInt(m.SourceOrderID, 10, 64)
+	if err != nil || srcOrderID == 0 {
+		action.Action = "blocked"
+		action.Reason = "invalid source_order_id"
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+	destOrderID, err := strconv.ParseInt(m.DestOrderID, 10, 64)
+	if err != nil || destOrderID == 0 {
+		action.Action = "blocked"
+		action.Reason = "invalid dest_order_id"
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+
+	srcFulfillments, err := e.Shopify.ListFulfillments(ctx, conn.SourceShopID, srcOrderID)
+	if err != nil {
+		action.Action = "blocked"
+		action.Reason = err.Error()
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+	} else if best := fulfillmentWithTracking(srcFulfillments); best == nil {
+		action.Action = "skip"
+		action.Reason = "no source tracking yet"
+		res.Skipped++
+		res.Actions = append(res.Actions, action)
+	} else {
 		action.TrackingNumber = best.TrackingNumber
 		action.TrackingCompany = best.TrackingCompany
 		if m.LastTrackingNumber != "" && m.LastTrackingNumber == best.TrackingNumber {
@@ -660,65 +655,81 @@ func (e *Engine) syncFulfillments(ctx context.Context, connectionID string, dryR
 			action.Reason = "tracking already synced"
 			res.Skipped++
 			res.Actions = append(res.Actions, action)
-			continue
-		}
-
-		res.Planned++
-		action.Action = "sync"
-		if dryRun {
-			action.Reason = "dry_run"
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		if err := e.Shopify.RequireUseCase(ctx, m.DestinationShopID, UseCaseFulfillmentWrite); err != nil {
-			action.Action = "blocked"
-			action.Reason = err.Error()
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-
-		destFulfillments, err := e.Shopify.ListFulfillments(ctx, m.DestinationShopID, destOrderID)
-		if err != nil {
-			action.Action = "blocked"
-			action.Reason = err.Error()
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		trackIn := CreateFulfillmentInput{
-			NotifyCustomer:  false,
-			TrackingCompany: best.TrackingCompany,
-			TrackingNumber:  best.TrackingNumber,
-			TrackingURL:     best.TrackingURL,
-		}
-		var syncErr error
-		if len(destFulfillments) > 0 {
-			_, syncErr = e.Shopify.UpdateFulfillmentTracking(ctx, m.DestinationShopID, destFulfillments[0].ID, trackIn)
 		} else {
-			_, syncErr = e.Shopify.CreateFulfillment(ctx, m.DestinationShopID, destOrderID, trackIn)
+			e.applyOriginalFulfillment(ctx, m, destOrderID, best, dryRun, action, res)
 		}
-		if syncErr != nil {
-			action.Action = "blocked"
-			action.Reason = syncErr.Error()
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		now := time.Now().UTC()
-		m.LastTrackingNumber = best.TrackingNumber
-		m.LastFulfillmentSync = &now
-		if _, err := e.Store.UpsertOrderMapping(m); err != nil {
-			action.Action = "blocked"
-			action.Reason = "synced but mapping update failed: " + err.Error()
-			res.Blocked++
-			res.Actions = append(res.Actions, action)
-			continue
-		}
-		res.Applied++
-		res.Actions = append(res.Actions, action)
 	}
-	return res, nil
+
+	e.syncPartialCloneFulfillments(ctx, conn, m, destOrderID, dryRun, res)
+}
+
+func (e *Engine) applyOriginalFulfillment(ctx context.Context, m OrderMapping, destOrderID int64, best *ShopifyFulfillment, dryRun bool, action FulfillmentSyncAction, res *FulfillmentSyncResult) {
+	res.Planned++
+	action.Action = "sync"
+	if dryRun {
+		action.Reason = "dry_run"
+		res.Actions = append(res.Actions, action)
+		return
+	}
+	if err := e.Shopify.RequireUseCase(ctx, m.DestinationShopID, UseCaseFulfillmentWrite); err != nil {
+		action.Action = "blocked"
+		action.Reason = err.Error()
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+
+	destFulfillments, err := e.Shopify.ListFulfillments(ctx, m.DestinationShopID, destOrderID)
+	if err != nil {
+		action.Action = "blocked"
+		action.Reason = err.Error()
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+	trackIn := CreateFulfillmentInput{
+		NotifyCustomer:  false,
+		TrackingCompany: best.TrackingCompany,
+		TrackingNumber:  best.TrackingNumber,
+		TrackingURL:     best.TrackingURL,
+	}
+	var syncErr error
+	if len(destFulfillments) > 0 {
+		_, syncErr = e.Shopify.UpdateFulfillmentTracking(ctx, m.DestinationShopID, destFulfillments[0].ID, trackIn)
+	} else {
+		_, syncErr = e.Shopify.CreateFulfillment(ctx, m.DestinationShopID, destOrderID, trackIn)
+	}
+	if syncErr != nil {
+		action.Action = "blocked"
+		action.Reason = syncErr.Error()
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+	now := time.Now().UTC()
+	m.LastTrackingNumber = best.TrackingNumber
+	m.LastFulfillmentSync = &now
+	if _, err := e.Store.UpsertOrderMapping(m); err != nil {
+		action.Action = "blocked"
+		action.Reason = "synced but mapping update failed: " + err.Error()
+		res.Blocked++
+		res.Actions = append(res.Actions, action)
+		return
+	}
+	res.Applied++
+	res.Actions = append(res.Actions, action)
+}
+
+func fulfillmentWithTracking(list []ShopifyFulfillment) *ShopifyFulfillment {
+	var best *ShopifyFulfillment
+	for i := range list {
+		f := &list[i]
+		if strings.TrimSpace(f.TrackingNumber) == "" && strings.TrimSpace(f.TrackingURL) == "" {
+			continue
+		}
+		best = f
+	}
+	return best
 }
 
 func (e *Engine) sourceOrdersByNumberTag(ctx context.Context, sourceShopID string) (map[string]ShopifyOrder, error) {

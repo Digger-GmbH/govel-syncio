@@ -1163,15 +1163,31 @@ type FulfillLine struct {
 	Quantity  int32 `json:"quantity"`
 }
 
+// GetOrder calls GET /api/orders/{id}.
+func (c *ShopifyClient) GetOrder(ctx context.Context, govelShopID string, orderID int64) (*ShopifyOrder, error) {
+	q := url.Values{}
+	q.Set("govel_shop_id", govelShopID)
+	path := "/api/orders/" + strconv.FormatInt(orderID, 10)
+	var out ShopifyOrder
+	if err := c.doJSON(ctx, http.MethodGet, path, q, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // FulfillOrderLines calls POST /api/orders/{id}/fulfill-lines and fulfills only
-// those variant quantities on the original order.
-func (c *ShopifyClient) FulfillOrderLines(ctx context.Context, govelShopID string, orderID int64, lines []FulfillLine) error {
+// those variant quantities on the order.
+func (c *ShopifyClient) FulfillOrderLines(ctx context.Context, govelShopID string, orderID int64, lines []FulfillLine) (*ShopifyFulfillment, error) {
 	body := map[string]any{
 		"govel_shop_id": govelShopID,
 		"lines":         lines,
 	}
 	path := "/api/orders/" + strconv.FormatInt(orderID, 10) + "/fulfill-lines"
-	return c.doJSON(ctx, http.MethodPost, path, nil, body, nil)
+	var out ShopifyFulfillment
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // CreateFulfillment calls POST /api/orders/{id}/fulfillments (orders.fulfillment_write).
