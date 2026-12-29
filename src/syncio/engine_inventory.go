@@ -88,7 +88,7 @@ func mergeLevelsSource(current, next string) string {
 	return "location+variant"
 }
 
-const inventoryVariantChunk = 50
+const inventoryVariantChunk = 100
 
 func mappedVariantIDs(pairs []invPair, source bool) []int64 {
 	ids := make([]int64, 0, len(pairs))
