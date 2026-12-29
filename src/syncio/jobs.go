@@ -60,6 +60,30 @@ func (e *Engine) recordJob(connectionID, kind string, dryRun bool, runErr error,
 	log.Printf("syncio job connection=%s kind=%s status=%s cursor=%s last_error=%s", connectionID, kind, cur.Status, cur.Cursor, cur.LastError)
 }
 
+func (e *Engine) logInventoryJob(connectionID string, dryRun bool, runErr error, res *InventoryResult) {
+	if e == nil || connectionID == "" {
+		return
+	}
+	applied, skipped, blocked, mismatch := int32(0), int32(0), int32(0), int32(0)
+	source := ""
+	if res != nil {
+		applied = res.Applied
+		skipped = res.Skipped
+		blocked = res.Blocked
+		mismatch = res.UnappliedMismatch
+		source = res.LevelsSource
+	}
+	status := "ok"
+	switch {
+	case runErr != nil:
+		status = "error"
+	case blocked > 0:
+		status = "error"
+	}
+	log.Printf("syncio job connection=%s kind=inventory status=%s applied=%d skipped=%d blocked=%d levels_source=%s unapplied_mismatch=%d dry_run=%t",
+		connectionID, status, applied, skipped, blocked, source, mismatch, dryRun)
+}
+
 // ScheduledReport is one connection's pass inside RunScheduled.
 type ScheduledReport struct {
 	ConnectionID string

@@ -34,6 +34,17 @@ func TestSyncInventoryAppliesSet(t *testing.T) {
 					Variants: []ShopifyVariant{{ID: 22, SKU: "SKU1", InventoryQuantity: 1}},
 				}},
 			})
+		case r.URL.Path == "/api/inventory/levels":
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{{"VariantID": 11, "Available": 5}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 22, "Available": 1}},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/inventory/set":
 			setCalls++
 			w.WriteHeader(http.StatusOK)
@@ -102,7 +113,22 @@ func TestSyncInventorySavesSkippedPairsTogether(t *testing.T) {
 				}},
 			})
 		case r.URL.Path == "/api/inventory/levels":
-			http.NotFound(w, r)
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{
+						{"VariantID": 11, "Available": 3},
+						{"VariantID": 12, "Available": 8},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{
+					{"VariantID": 21, "Available": 3},
+					{"VariantID": 22, "Available": 8},
+				},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/inventory/set":
 			setCalls++
 			w.WriteHeader(http.StatusOK)

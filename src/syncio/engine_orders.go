@@ -793,37 +793,18 @@ func orderHasShopTag(o ShopifyOrder, shopHost string) bool {
 }
 
 // fillMissingWarehouseVariants loads qty for mapped variants that were not on
-// the location page. It leaves the on-hold decision on the page result.
+// the location page, and re-reads a cached available qty of 0 or less so a
+// restock is visible. It leaves the on-hold decision on the filled result.
 func (e *Engine) fillMissingWarehouseVariants(ctx context.Context, shopID, locationID string, levels map[int64]inventoryLevel, lines []CreateOrderLineItem) error {
 	if e == nil || e.Shopify == nil || levels == nil {
 		return nil
 	}
-	seen := map[int64]struct{}{}
-	var missing []int64
+	ids := make([]int64, 0, len(lines))
 	for _, li := range lines {
-		if li.VariantID == 0 {
-			continue
-		}
-		if _, ok := levels[li.VariantID]; ok {
-			continue
-		}
-		if _, dup := seen[li.VariantID]; dup {
-			continue
-		}
-		seen[li.VariantID] = struct{}{}
-		missing = append(missing, li.VariantID)
+		ids = append(ids, li.VariantID)
 	}
-	if len(missing) == 0 {
-		return nil
-	}
-	extra, err := e.Shopify.ListVariantInventoryLevels(ctx, shopID, locationID, missing)
-	if err != nil {
-		return err
-	}
-	for id, lv := range extra {
-		levels[id] = lv
-	}
-	return nil
+	_, err := e.fillMappedInventoryLevels(ctx, shopID, locationID, levels, ids)
+	return err
 }
 
 func indexOrdersByNumberTag(orders []ShopifyOrder) map[string]ShopifyOrder {

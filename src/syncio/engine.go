@@ -290,13 +290,15 @@ type InventoryDelta struct {
 }
 
 type InventoryResult struct {
-	Planned int32            `json:"planned"`
-	Applied int32            `json:"applied"`
-	Skipped int32            `json:"skipped"`
-	Blocked int32            `json:"blocked"`
-	Deltas  []InventoryDelta `json:"deltas,omitempty"`
-	Notes   string           `json:"notes"`
-	Cursor  string           `json:"cursor,omitempty"`
+	Planned           int32            `json:"planned"`
+	Applied           int32            `json:"applied"`
+	Skipped           int32            `json:"skipped"`
+	Blocked           int32            `json:"blocked"`
+	UnappliedMismatch int32            `json:"unapplied_mismatch,omitempty"`
+	LevelsSource      string           `json:"levels_source,omitempty"`
+	Deltas            []InventoryDelta `json:"deltas,omitempty"`
+	Notes             string           `json:"notes"`
+	Cursor            string           `json:"cursor,omitempty"`
 }
 
 func (e *Engine) SyncInventory(ctx context.Context, connectionID string, dryRun bool) (res *InventoryResult, err error) {
@@ -311,6 +313,7 @@ func (e *Engine) SyncInventory(ctx context.Context, connectionID string, dryRun 
 			blocked = res.Blocked
 		}
 		e.recordJob(connectionID, "inventory", dryRun, err, blocked, cursor, "")
+		e.logInventoryJob(connectionID, dryRun, err, res)
 	}()
 	res, err = e.syncInventory(ctx, connectionID, dryRun)
 	return res, err

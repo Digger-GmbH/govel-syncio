@@ -103,7 +103,7 @@ func NewShopifyClient(base string) *ShopifyClient {
 	return &ShopifyClient{
 		BaseURL: base,
 		HTTPClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 180 * time.Second,
 		},
 	}
 }
@@ -931,8 +931,8 @@ type inventoryLevel struct {
 	KnownAt   bool
 }
 
-// ListInventoryLevels reads per-location available qty. A 404 means the proxy has no levels route;
-// callers fall back to variant InventoryQuantity and still write the mapped location id.
+// ListInventoryLevels reads per-location available qty. A 404 means the proxy has no levels route.
+// Inventory sync then reads mapped variants and does not use product InventoryQuantity.
 func (c *ShopifyClient) ListInventoryLevels(ctx context.Context, govelShopID, locationID string) (map[int64]inventoryLevel, error) {
 	q := url.Values{}
 	q.Set("govel_shop_id", govelShopID)

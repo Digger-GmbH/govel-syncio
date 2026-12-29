@@ -10,7 +10,7 @@ import (
 	"github.com/Digger-GmbH/govel-syncio/src/syncio"
 )
 
-const inventoryRunTimeout = 15 * time.Minute
+const inventoryRunTimeout = 90 * time.Minute
 
 // inventoryJobs is the in-process result of the latest inventory click.
 // One replica serves the Syncio UI, and the result only needs to outlive that click.

@@ -41,7 +41,22 @@ func TestSyncInventoryTwoWayWritesBothSides(t *testing.T) {
 				}},
 			})
 		case r.URL.Path == "/api/inventory/levels":
-			http.NotFound(w, r)
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{
+						{"VariantID": 11, "Available": 5, "UpdatedAt": "2026-02-02T00:00:00Z"},
+						{"VariantID": 12, "Available": 2, "UpdatedAt": "2026-01-01T00:00:00Z"},
+					},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{
+					{"VariantID": 21, "Available": 1, "UpdatedAt": "2026-01-01T00:00:00Z"},
+					{"VariantID": 22, "Available": 9, "UpdatedAt": "2026-03-03T00:00:00Z"},
+				},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/inventory/set":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -111,7 +126,16 @@ func TestSyncInventoryDestToSourceWritesSource(t *testing.T) {
 				"products": []ShopifyProduct{{ID: 2, Variants: []ShopifyVariant{{ID: 22, SKU: "SKU1", InventoryQuantity: 4}}}},
 			})
 		case r.URL.Path == "/api/inventory/levels":
-			http.NotFound(w, r)
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{{"VariantID": 11, "Available": 1}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 22, "Available": 4}},
+			})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/inventory/set":
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			w.WriteHeader(http.StatusOK)
@@ -204,7 +228,16 @@ func TestManualLinkDrivesInventory(t *testing.T) {
 				"products": []ShopifyProduct{{ID: 2, Variants: []ShopifyVariant{{ID: 22, SKU: "BBB", InventoryQuantity: 1}}}},
 			})
 		case r.URL.Path == "/api/inventory/levels":
-			http.NotFound(w, r)
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{{"VariantID": 11, "Available": 8}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 22, "Available": 1}},
+			})
 		case r.URL.Path == "/api/inventory/set":
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			w.WriteHeader(http.StatusOK)
@@ -347,7 +380,16 @@ func TestRetryTransientInventorySet(t *testing.T) {
 				"products": []ShopifyProduct{{ID: id, Variants: []ShopifyVariant{{ID: vid, SKU: "SKU1", InventoryQuantity: qty}}}},
 			})
 		case r.URL.Path == "/api/inventory/levels":
-			http.NotFound(w, r)
+			shop := r.URL.Query().Get("govel_shop_id")
+			if shop == "src" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{{"VariantID": 11, "Available": 5}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"levels": []map[string]any{{"VariantID": 22, "Available": 1}},
+			})
 		case r.URL.Path == "/api/inventory/set":
 			calls++
 			if calls == 1 {
