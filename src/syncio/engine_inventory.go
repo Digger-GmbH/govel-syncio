@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -88,7 +89,8 @@ func mergeLevelsSource(current, next string) string {
 	return "location+variant"
 }
 
-const inventoryVariantChunk = 50
+const inventoryVariantChunk = 100
+const inventoryVariantWorkers = 4
 
 func mappedVariantIDs(pairs []invPair, source bool) []int64 {
 	ids := make([]int64, 0, len(pairs))
@@ -127,20 +129,68 @@ func (e *Engine) fillMappedInventoryLevels(ctx context.Context, shopID, location
 	if len(need) == 0 {
 		return false, nil
 	}
+	var chunks [][]int64
 	for i := 0; i < len(need); i += inventoryVariantChunk {
 		end := i + inventoryVariantChunk
 		if end > len(need) {
 			end = len(need)
 		}
-		extra, err := e.Shopify.ListVariantInventoryLevels(ctx, shopID, locationID, need[i:end])
-		if err != nil {
-			return true, err
-		}
-		for id, lv := range extra {
-			levels[id] = lv
+		chunks = append(chunks, need[i:end])
+	}
+	workers := inventoryVariantWorkers
+	if workers > len(chunks) {
+		workers = len(chunks)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan []int64)
+	errCh := make(chan error, 1)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for n := 0; n < workers; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for chunk := range jobs {
+				extra, err := e.Shopify.ListVariantInventoryLevels(ctx, shopID, locationID, chunk)
+				if err != nil {
+					select {
+					case errCh <- err:
+						cancel()
+					default:
+					}
+					return
+				}
+				mu.Lock()
+				for id, lv := range extra {
+					levels[id] = lv
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, chunk := range chunks {
+		select {
+		case <-ctx.Done():
+			close(jobs)
+			wg.Wait()
+			select {
+			case err := <-errCh:
+				return true, err
+			default:
+				return true, ctx.Err()
+			}
+		case jobs <- chunk:
 		}
 	}
-	return true, nil
+	close(jobs)
+	wg.Wait()
+	select {
+	case err := <-errCh:
+		return true, err
+	default:
+		return true, nil
+	}
 }
 
 func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun bool) (*InventoryResult, error) {
