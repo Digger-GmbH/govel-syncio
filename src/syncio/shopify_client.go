@@ -933,6 +933,7 @@ type inventoryLevel struct {
 
 // ListInventoryLevels reads per-location available qty. A 404 means the proxy has no levels route.
 // Inventory sync then reads mapped variants and does not use product InventoryQuantity.
+// A timeout is a failed location list. Inventory sync does not treat it as an empty map.
 func (c *ShopifyClient) ListInventoryLevels(ctx context.Context, govelShopID, locationID string) (map[int64]inventoryLevel, error) {
 	q := url.Values{}
 	q.Set("govel_shop_id", govelShopID)
@@ -976,8 +977,8 @@ func (c *ShopifyClient) ListInventoryLevels(ctx context.Context, govelShopID, lo
 	return out, nil
 }
 
-// ListVariantInventoryLevels reads warehouse qty for variants that were not on
-// the single location page. Missing from that page is not the same as qty 0.
+// ListVariantInventoryLevels reads warehouse qty for named variants.
+// The stock gate uses this path for the order lines. Missing is not qty 0.
 func (c *ShopifyClient) ListVariantInventoryLevels(ctx context.Context, govelShopID, locationID string, variantIDs []int64) (map[int64]inventoryLevel, error) {
 	q := url.Values{}
 	q.Set("govel_shop_id", govelShopID)

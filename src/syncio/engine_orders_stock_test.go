@@ -162,7 +162,7 @@ func TestOrderStockGate(t *testing.T) {
 			items := make([]ShopifyLineItem, 0, len(tc.lines))
 			for _, ln := range tc.lines {
 				items = append(items, ShopifyLineItem{
-					VariantID: ln.dest, Quantity: ln.qty, SKU: ln.sku, Title: ln.sku,
+					VariantID: ln.dest, Quantity: ln.qty, SKU: ln.sku, Title: ln.sku, Price: "10.00",
 				})
 			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,6 +177,9 @@ func TestOrderStockGate(t *testing.T) {
 					levelCalls++
 					levelShop = r.URL.Query().Get("govel_shop_id")
 					levelLoc = r.URL.Query().Get("location_id")
+					if r.URL.Query().Get("variant_id") == "" {
+						t.Errorf("stock gate listed the whole location")
+					}
 					if tc.levelsStatus != 0 && tc.levelsStatus != http.StatusOK {
 						http.Error(w, "no levels", tc.levelsStatus)
 						return

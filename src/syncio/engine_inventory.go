@@ -242,7 +242,10 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 			return res, fmt.Errorf("list dest products: %w", err)
 		}
 		destIdx := indexVariants(destProducts, conn.MatchBySKU, conn.MatchByBarcode)
-		srcLevels, destLevels, srcLocOK, destLocOK := e.levelsOrVariant(ctx, res, conn.SourceShopID, link.SourceLocationID, destID, link.DestLocationID)
+		srcLevels, destLevels, srcLocOK, destLocOK, levelErr := e.levelsOrVariant(ctx, res, conn.SourceShopID, link.SourceLocationID, destID, link.DestLocationID)
+		if levelErr != nil {
+			return res, fmt.Errorf("read location inventory: %w", levelErr)
+		}
 
 		pairs := e.inventoryPairs(conn, destID, srcIdx, destIdx)
 		srcFilled, srcFillErr := e.fillMappedInventoryLevels(ctx, conn.SourceShopID, link.SourceLocationID, srcLevels, mappedVariantIDs(pairs, true))
@@ -364,27 +367,39 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 	return res, nil
 }
 
-func (e *Engine) levelsOrVariant(ctx context.Context, res *InventoryResult, sourceShop, sourceLoc, destShop, destLoc string) (map[int64]inventoryLevel, map[int64]inventoryLevel, bool, bool) {
-	load := func(shop, loc, label string) (map[int64]inventoryLevel, bool) {
+func inventoryLevelsRouteMissing(err error) bool {
+	var hs *HTTPStatusError
+	return errors.As(err, &hs) && (hs.Status == 404 || hs.Status == 400 || hs.Status == 405 || hs.Status == 501)
+}
+
+func (e *Engine) levelsOrVariant(ctx context.Context, res *InventoryResult, sourceShop, sourceLoc, destShop, destLoc string) (map[int64]inventoryLevel, map[int64]inventoryLevel, bool, bool, error) {
+	load := func(shop, loc, label string) (map[int64]inventoryLevel, bool, error) {
 		levels, err := e.Shopify.ListInventoryLevels(ctx, shop, loc)
 		if err == nil {
 			if levels == nil {
 				levels = map[int64]inventoryLevel{}
 			}
-			return levels, true
+			return levels, true, nil
 		}
-		var hs *HTTPStatusError
-		if errors.As(err, &hs) && (hs.Status == 404 || hs.Status == 400 || hs.Status == 405 || hs.Status == 501) {
-			return map[int64]inventoryLevel{}, false
+		if inventoryLevelsRouteMissing(err) {
+			if !strings.Contains(res.Notes, label+" inventory levels unavailable") {
+				res.Notes += " " + label + " inventory levels unavailable; reading mapped variants at the mapped location."
+			}
+			return map[int64]inventoryLevel{}, false, nil
 		}
-		if !strings.Contains(res.Notes, label+" inventory levels unavailable") {
-			res.Notes += " " + label + " inventory levels unavailable; reading mapped variants at the mapped location."
-		}
-		return map[int64]inventoryLevel{}, false
+		// A timeout or other location-list failure is not an empty warehouse.
+		// Returning an empty map would refill every mapped variant and double the wait.
+		return nil, false, fmt.Errorf("%s location inventory: %w", label, err)
 	}
-	src, srcOK := load(sourceShop, sourceLoc, "source")
-	dest, destOK := load(destShop, destLoc, "destination")
-	return src, dest, srcOK, destOK
+	src, srcOK, err := load(sourceShop, sourceLoc, "source")
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	dest, destOK, err := load(destShop, destLoc, "destination")
+	if err != nil {
+		return nil, nil, false, false, err
+	}
+	return src, dest, srcOK, destOK, nil
 }
 
 func findRefByVariant(idx variantIndex, variantID string) (variantRef, bool) {
