@@ -129,7 +129,7 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 		if len(missing) == 0 {
 			continue
 		}
-		shopID, locID, levels, stockErr := e.warehouseLevels(ctx, conn, destID, levelCache)
+		shopID, locID, levels, stockErr := e.warehouseLevels(ctx, conn, destID, levelCache, missingLineVariantIDs(missing))
 		if stockErr != nil {
 			reason := fmt.Sprintf("partial sync: warehouse inventory unknown at shop %s location %s: %s", shopID, locID, stockErr.Error())
 			if shopID == "" || locID == "" {
@@ -149,6 +149,14 @@ func (e *Engine) transferPartialOrders(ctx context.Context, conn Connection, des
 		e.transferMissingLines(ctx, conn, destID, hosts[destID], dest, original, missing, levels, dryRun, &existing, &recorded, res)
 	}
 	return nil
+}
+
+func missingLineVariantIDs(lines []missingLine) []int64 {
+	ids := make([]int64, 0, len(lines))
+	for _, line := range lines {
+		ids = append(ids, line.SourceVar)
+	}
+	return ids
 }
 
 type missingLine struct {

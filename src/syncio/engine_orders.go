@@ -64,7 +64,14 @@ func isPaidFinancial(status string) bool {
 
 type warehouseLevels struct {
 	levels map[int64]inventoryLevel
-	err    error
+}
+
+func lineItemVariantIDs(lines []CreateOrderLineItem) []int64 {
+	ids := make([]int64, 0, len(lines))
+	for _, li := range lines {
+		ids = append(ids, li.VariantID)
+	}
+	return ids
 }
 
 // warehouseStockTarget is the shop and Shopify location whose available qty gates
@@ -89,23 +96,26 @@ func warehouseStockTarget(conn Connection, destID string) (shopID, locationID st
 	return shopID, locationID, true
 }
 
-func (e *Engine) warehouseLevels(ctx context.Context, conn Connection, destID string, cache map[string]warehouseLevels) (shopID, locationID string, levels map[int64]inventoryLevel, err error) {
+func (e *Engine) warehouseLevels(ctx context.Context, conn Connection, destID string, cache map[string]warehouseLevels, variantIDs []int64) (shopID, locationID string, levels map[int64]inventoryLevel, err error) {
 	shopID, locationID, ok := warehouseStockTarget(conn, destID)
 	if !ok {
 		return "", "", nil, fmt.Errorf("warehouse location unknown")
 	}
 	key := shopID + "\n" + locationID
-	if got, hit := cache[key]; hit {
-		return shopID, locationID, got.levels, got.err
+	got := cache[key]
+	if got.levels == nil {
+		got.levels = map[int64]inventoryLevel{}
 	}
-	// A failed or missing levels read is unknown stock. Do not fall back to the
-	// variant's inventory_quantity: that number is not this warehouse location.
-	levels, err = e.Shopify.ListInventoryLevels(ctx, shopID, locationID)
-	if levels == nil && err == nil {
-		levels = map[int64]inventoryLevel{}
+	// Read only the order lines' source variants. A full location list can
+	// exceed the 180 second client timeout and then block every later order.
+	// A failed or missing variant read is unknown stock. Do not fall back to
+	// the variant's inventory_quantity: that number is not this warehouse location.
+	if _, err = e.fillMappedInventoryLevels(ctx, shopID, locationID, got.levels, variantIDs); err != nil {
+		cache[key] = got
+		return shopID, locationID, got.levels, err
 	}
-	cache[key] = warehouseLevels{levels: levels, err: err}
-	return shopID, locationID, levels, err
+	cache[key] = got
+	return shopID, locationID, got.levels, nil
 }
 
 // gateLinesByWarehouseStock keeps lines whose warehouse available qty is > 0.
@@ -403,7 +413,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				continue
 			}
 
-			shopID, locID, levels, stockErr := e.warehouseLevels(ctx, conn, destID, levelCache)
+			shopID, locID, levels, stockErr := e.warehouseLevels(ctx, conn, destID, levelCache, lineItemVariantIDs(lineItems))
 			proceed, holdReason := e.holdReleaseDecision(ctx, conn, destID, shopHosts, o, levels, lineItems, stockErr, dryRun)
 			if !proceed {
 				action.Action = "skip"
@@ -426,8 +436,7 @@ func (e *Engine) forwardOrders(ctx context.Context, connectionID string, dryRun 
 				res.Actions = append(res.Actions, action)
 				continue
 			}
-			// The location read is one page of 250. Newer SKUs are past that page
-			// and would be reported unknown even when the warehouse has quantity.
+			// Re-read a cached available qty of 0 or less so a restock is visible.
 			if err := e.fillMissingWarehouseVariants(ctx, shopID, locID, levels, lineItems); err != nil {
 				action.Action = "blocked"
 				action.Reason = fmt.Sprintf("stock gate: warehouse inventory unknown at shop %s location %s: %s", shopID, locID, err.Error())
@@ -792,9 +801,9 @@ func orderHasShopTag(o ShopifyOrder, shopHost string) bool {
 	return false
 }
 
-// fillMissingWarehouseVariants loads qty for mapped variants that were not on
-// the location page, and re-reads a cached available qty of 0 or less so a
-// restock is visible. It leaves the on-hold decision on the filled result.
+// fillMissingWarehouseVariants loads qty for order-line variants that the
+// stock-gate read omitted, and re-reads a cached available qty of 0 or less so
+// a restock is visible. It leaves the on-hold decision on the filled result.
 func (e *Engine) fillMissingWarehouseVariants(ctx context.Context, shopID, locationID string, levels map[int64]inventoryLevel, lines []CreateOrderLineItem) error {
 	if e == nil || e.Shopify == nil || levels == nil {
 		return nil
