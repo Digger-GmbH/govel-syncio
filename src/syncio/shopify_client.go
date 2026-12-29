@@ -103,7 +103,7 @@ func NewShopifyClient(base string) *ShopifyClient {
 	return &ShopifyClient{
 		BaseURL: base,
 		HTTPClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout: 180 * time.Second,
 		},
 	}
 }
