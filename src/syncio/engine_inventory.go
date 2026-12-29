@@ -41,14 +41,106 @@ func parseLocationID(raw string) (int64, error) {
 	return id, nil
 }
 
-func qtyFor(levels map[int64]inventoryLevel, ref variantRef) (int32, time.Time, bool) {
-	if lv, ok := levels[ref.VariantID]; ok {
-		if lv.KnownAt {
-			return lv.Available, lv.UpdatedAt, true
-		}
-		return lv.Available, ref.UpdatedAt, ref.HasUpdatedAt
+func qtyFor(levels map[int64]inventoryLevel, ref variantRef) (qty int32, at time.Time, known bool, present bool) {
+	lv, ok := levels[ref.VariantID]
+	if !ok {
+		return 0, time.Time{}, false, false
 	}
-	return ref.Qty, ref.UpdatedAt, ref.HasUpdatedAt
+	if lv.KnownAt {
+		return lv.Available, lv.UpdatedAt, true, true
+	}
+	return lv.Available, ref.UpdatedAt, ref.HasUpdatedAt, true
+}
+
+func clampAvailable(qty int32) int32 {
+	if qty < 0 {
+		return 0
+	}
+	return qty
+}
+
+func levelsSourceLabel(locationOK, variantUsed bool) string {
+	switch {
+	case locationOK && variantUsed:
+		return "location+variant"
+	case locationOK:
+		return "location"
+	case variantUsed:
+		return "variant"
+	default:
+		return "unavailable"
+	}
+}
+
+func mergeLevelsSource(current, next string) string {
+	if current == "" {
+		return next
+	}
+	if current == next {
+		return current
+	}
+	if current == "unavailable" {
+		return next
+	}
+	if next == "unavailable" {
+		return current
+	}
+	return "location+variant"
+}
+
+const inventoryVariantChunk = 50
+
+func mappedVariantIDs(pairs []invPair, source bool) []int64 {
+	ids := make([]int64, 0, len(pairs))
+	for _, p := range pairs {
+		if source {
+			ids = append(ids, p.src.VariantID)
+			continue
+		}
+		ids = append(ids, p.dest.VariantID)
+	}
+	return ids
+}
+
+// fillMappedInventoryLevels reads mapped variants that the location list omitted
+// or stored as available <= 0. A cached 0 must not hide a later restock.
+func (e *Engine) fillMappedInventoryLevels(ctx context.Context, shopID, locationID string, levels map[int64]inventoryLevel, ids []int64) (bool, error) {
+	if e == nil || e.Shopify == nil || levels == nil {
+		return false, nil
+	}
+	seen := map[int64]struct{}{}
+	var need []int64
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		lv, ok := levels[id]
+		if ok && lv.Available > 0 {
+			continue
+		}
+		need = append(need, id)
+	}
+	if len(need) == 0 {
+		return false, nil
+	}
+	for i := 0; i < len(need); i += inventoryVariantChunk {
+		end := i + inventoryVariantChunk
+		if end > len(need) {
+			end = len(need)
+		}
+		extra, err := e.Shopify.ListVariantInventoryLevels(ctx, shopID, locationID, need[i:end])
+		if err != nil {
+			return true, err
+		}
+		for id, lv := range extra {
+			levels[id] = lv
+		}
+	}
+	return true, nil
 }
 
 func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun bool) (*InventoryResult, error) {
@@ -100,14 +192,34 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 			return res, fmt.Errorf("list dest products: %w", err)
 		}
 		destIdx := indexVariants(destProducts, conn.MatchBySKU, conn.MatchByBarcode)
-		srcLevels, destLevels := e.levelsOrVariant(ctx, res, conn.SourceShopID, link.SourceLocationID, destID, link.DestLocationID)
+		srcLevels, destLevels, srcLocOK, destLocOK := e.levelsOrVariant(ctx, res, conn.SourceShopID, link.SourceLocationID, destID, link.DestLocationID)
 
 		pairs := e.inventoryPairs(conn, destID, srcIdx, destIdx)
+		srcFilled, srcFillErr := e.fillMappedInventoryLevels(ctx, conn.SourceShopID, link.SourceLocationID, srcLevels, mappedVariantIDs(pairs, true))
+		if srcFillErr != nil {
+			return res, fmt.Errorf("read source variant inventory: %w", srcFillErr)
+		}
+		destFilled, destFillErr := e.fillMappedInventoryLevels(ctx, destID, link.DestLocationID, destLevels, mappedVariantIDs(pairs, false))
+		if destFillErr != nil {
+			return res, fmt.Errorf("read destination variant inventory: %w", destFillErr)
+		}
+		res.LevelsSource = mergeLevelsSource(res.LevelsSource, levelsSourceLabel(srcLocOK, srcFilled))
+		res.LevelsSource = mergeLevelsSource(res.LevelsSource, levelsSourceLabel(destLocOK, destFilled))
 		now := time.Now().UTC()
 		var remembered []ProductMapping
 		for _, p := range pairs {
-			srcQty, srcAt, srcKnown := qtyFor(srcLevels, p.src)
-			destQty, destAt, destKnown := qtyFor(destLevels, p.dest)
+			srcQty, srcAt, srcKnown, srcPresent := qtyFor(srcLevels, p.src)
+			destQty, destAt, destKnown, destPresent := qtyFor(destLevels, p.dest)
+			if !srcPresent || !destPresent {
+				res.Blocked++
+				res.Deltas = append(res.Deltas, InventoryDelta{
+					MatchKey: p.key, DestinationShopID: destID,
+					SourceVariantID: p.srcVarID, DestVariantID: p.dstVarID,
+					Action: "blocked",
+					Reason: "warehouse quantity unknown at the mapped location",
+				})
+				continue
+			}
 			if p.hasMapping {
 				if !srcKnown {
 					srcAt, srcKnown = observeChange(srcQty, p.mapping.LastSourceQty, p.mapping.SourceObservedAt, time.Time{}, false, now)
@@ -124,6 +236,9 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 			}
 			if plan.Skip {
 				res.Skipped++
+				if clampAvailable(srcQty) != clampAvailable(destQty) {
+					res.UnappliedMismatch++
+				}
 				d.Action = "skip"
 				d.Reason = plan.Reason
 				res.Deltas = append(res.Deltas, d)
@@ -199,22 +314,27 @@ func (e *Engine) syncInventory(ctx context.Context, connectionID string, dryRun 
 	return res, nil
 }
 
-func (e *Engine) levelsOrVariant(ctx context.Context, res *InventoryResult, sourceShop, sourceLoc, destShop, destLoc string) (map[int64]inventoryLevel, map[int64]inventoryLevel) {
-	load := func(shop, loc, label string) map[int64]inventoryLevel {
+func (e *Engine) levelsOrVariant(ctx context.Context, res *InventoryResult, sourceShop, sourceLoc, destShop, destLoc string) (map[int64]inventoryLevel, map[int64]inventoryLevel, bool, bool) {
+	load := func(shop, loc, label string) (map[int64]inventoryLevel, bool) {
 		levels, err := e.Shopify.ListInventoryLevels(ctx, shop, loc)
 		if err == nil {
-			return levels
+			if levels == nil {
+				levels = map[int64]inventoryLevel{}
+			}
+			return levels, true
 		}
 		var hs *HTTPStatusError
 		if errors.As(err, &hs) && (hs.Status == 404 || hs.Status == 400 || hs.Status == 405 || hs.Status == 501) {
-			return nil
+			return map[int64]inventoryLevel{}, false
 		}
 		if !strings.Contains(res.Notes, label+" inventory levels unavailable") {
-			res.Notes += " " + label + " inventory levels unavailable; using variant quantity at the mapped location."
+			res.Notes += " " + label + " inventory levels unavailable; reading mapped variants at the mapped location."
 		}
-		return nil
+		return map[int64]inventoryLevel{}, false
 	}
-	return load(sourceShop, sourceLoc, "source"), load(destShop, destLoc, "destination")
+	src, srcOK := load(sourceShop, sourceLoc, "source")
+	dest, destOK := load(destShop, destLoc, "destination")
+	return src, dest, srcOK, destOK
 }
 
 func findRefByVariant(idx variantIndex, variantID string) (variantRef, bool) {

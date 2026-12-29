@@ -98,6 +98,15 @@ func TestVendorMapFiltersProductInventoryAndOrders(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(ShopifyOrder{ID: 5001, Name: "#S5001"})
 		case r.URL.Path == "/api/inventory/levels":
+			if r.URL.Query().Get("govel_shop_id") == "dest" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"levels": []map[string]any{
+						{"VariantID": 22, "Available": 1},
+						{"VariantID": 23, "Available": 1},
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"levels": []map[string]any{
 					{"VariantID": 11, "Available": 4},
